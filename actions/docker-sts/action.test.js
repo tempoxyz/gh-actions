@@ -120,12 +120,29 @@ test("rejects an unsafe output without emitting a workflow command", async (t) =
   assert.match(action.state(), /lease_id=/);
 });
 
-test("rejects a missing lease without publishing the token", async (t) => {
+test("publishes a masked token from an older service and skips post cleanup", async (t) => {
   const action = setup(t, [ok({ value: jwt }), ok({ token })]);
-  await assert.rejects(action.run(), /valid lease ID/);
-  assert.equal(action.output(), "");
+  await action.run();
+  await action.post();
+
+  assert.equal(action.output(), `token=${token}\n`);
   assert.equal(action.state(), "");
+  assert.equal(action.calls.length, 2);
+  assert.equal(action.masks.length, 3);
+  assert.equal(action.masks[0], `::add-mask::${jwt}`);
+  assert.match(action.masks[1], /^::warning title=Docker STS cleanup::.*no lease ID/);
+  assert.equal(action.masks[2], `::add-mask::${token}`);
 });
+
+for (const malformedLease of [null, "", "invalid-lease"]) {
+  test(`rejects a malformed lease (${JSON.stringify(malformedLease)})`, async (t) => {
+    const action = setup(t, [ok({ value: jwt }), ok({ token, lease_id: malformedLease })]);
+    await assert.rejects(action.run(), /valid lease ID/);
+    assert.equal(action.output(), "");
+    assert.equal(action.state(), "");
+    assert.deepEqual(action.masks, [`::add-mask::${jwt}`]);
+  });
+}
 
 test("post requests fresh OIDC and sends only the saved lease to DELETE", async (t) => {
   const freshJwt = "new.payload.signature";
@@ -151,6 +168,33 @@ test("post retries transient deletion errors and skips cleanup without state", a
   assert.equal(action.calls.length, 0);
   await action.post({ STATE_identity: "publish-image", STATE_lease_id: lease_id });
   assert.deepEqual(action.calls.map((call) => call.method), [undefined, "DELETE", "DELETE", "DELETE"]);
+});
+
+test("post retries transient OIDC failures before revoking the lease", async (t) => {
+  const action = setup(t, [
+    new Error("HTTPS request timed out"),
+    { status: 429, headers: { "retry-after": "1" } },
+    ok({ value: jwt }),
+    { status: 204 },
+  ]);
+  await action.post({ STATE_identity: "publish-image", STATE_lease_id: lease_id });
+
+  assert.deepEqual(action.calls.map((call) => new URL(call.url).hostname), [
+    "oidc.example",
+    "oidc.example",
+    "oidc.example",
+    "dkr-sts.tempoxyz.org",
+  ]);
+  assert.equal(action.calls[3].method, "DELETE");
+  assert.equal(action.calls[3].headers.authorization, `Bearer ${jwt}`);
+});
+
+test("post stops after a permanent OIDC rejection", async (t) => {
+  const action = setup(t, [{ status: 401, body: "sensitive upstream text" }]);
+  await assert.rejects(action.post({ STATE_identity: "publish-image", STATE_lease_id: lease_id }), {
+    message: "GitHub OIDC request failed (HTTP 401)",
+  });
+  assert.equal(action.calls.length, 1);
 });
 
 test("post neither retries a permanent rejection nor reports its response body", async (t) => {

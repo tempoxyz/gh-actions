@@ -82,13 +82,18 @@ async function exchange(env = process.env, send = request, log = console.log) {
   const lease = parseResponse(response, "Docker STS exchange");
   const token = lease?.token;
   const leaseId = lease?.lease_id;
-  if (typeof leaseId !== "string" || !leaseIdPattern.test(leaseId)) {
-    throw new Error("Docker STS response did not contain a valid lease ID");
+  if (leaseId !== undefined) {
+    if (typeof leaseId !== "string" || !leaseIdPattern.test(leaseId)) {
+      throw new Error("Docker STS response did not contain a valid lease ID");
+    }
+    log(`::add-mask::${leaseId}`);
+    appendFileSync(env.GITHUB_STATE, `identity=${policy}\nlease_id=${leaseId}\n`);
   }
-  log(`::add-mask::${leaseId}`);
-  appendFileSync(env.GITHUB_STATE, `identity=${policy}\nlease_id=${leaseId}\n`);
   if (typeof token !== "string" || !/^dckr_oat_[A-Za-z0-9_-]{1,1024}$/.test(token)) {
     throw new Error("Docker STS response did not contain a valid Docker Hub token");
+  }
+  if (leaseId === undefined) {
+    log("::warning title=Docker STS cleanup::Docker STS returned no lease ID. The token will expire at its original deadline.");
   }
   log(`::add-mask::${token}`);
   appendFileSync(env.GITHUB_OUTPUT, `token=${token}\n`);

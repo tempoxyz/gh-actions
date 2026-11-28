@@ -12,28 +12,35 @@ async function release(env = process.env, send = request, log = console.log, sle
   }
   log(`::add-mask::${leaseId}`);
 
-  const oidc = await githubOidc(env, send, log);
-  const url = exchangeUrl(identity);
-  const body = JSON.stringify({ lease_id: leaseId });
-  const response = await retry(
-    (timeoutMs) => send(url, {
-      method: "DELETE",
-      timeoutMs,
-      headers: {
-        authorization: `Bearer ${oidc}`,
-        "content-type": "application/json",
-        "content-length": Buffer.byteLength(body),
-      },
-    }, body),
-    {
-      label: "Docker STS lease release",
+  const sendWithRetry = (label, url, options, body) =>
+    retry((timeoutMs) => send(url, { ...options, timeoutMs }, body), {
+      label,
       isTransient: (response) => isTransientStatus(response.status),
       maxRetries: 2,
       maxElapsedMs: 30_000,
       rateLimitMaxRetries: 2,
       rateLimitElapsedMs: 30_000,
       sleep,
+    });
+
+  const oidc = await githubOidc(
+    env,
+    (url, options) => sendWithRetry("GitHub OIDC request", url, options),
+    log,
+  );
+  const body = JSON.stringify({ lease_id: leaseId });
+  const response = await sendWithRetry(
+    "Docker STS lease release",
+    exchangeUrl(identity),
+    {
+      method: "DELETE",
+      headers: {
+        authorization: `Bearer ${oidc}`,
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(body),
+      },
     },
+    body,
   );
   if (response.status !== 204) {
     throw new Error(`Docker STS lease release failed (HTTP ${response.status})`);
