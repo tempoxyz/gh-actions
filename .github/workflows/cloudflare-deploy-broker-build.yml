@@ -49,7 +49,17 @@ on:
         type: string
         default: ""
       build-command:
-        description: "Optional application build command, run in working-directory before Wrangler packaging (no provider credentials)"
+        description: "Optional application build command, run in working-directory before Wrangler packaging (no deployment credentials)"
+        required: false
+        type: string
+        default: ""
+      workers-ai-sts-policy:
+        description: "Optional Cloudflare STS policy granting Workers AI Read for inference in build-command. Requires workers-ai-sts-account"
+        required: false
+        type: string
+        default: ""
+      workers-ai-sts-account:
+        description: "Cloudflare STS account alias for Workers AI inference in build-command"
         required: false
         type: string
         default: ""
@@ -403,6 +413,8 @@ jobs:
           WORKING_DIRECTORY: ${{ inputs.working-directory }}
           INSTALL_DIRECTORY: ${{ inputs.install-directory || inputs.working-directory }}
           BUILD_COMMAND: ${{ inputs.build-command }}
+          WORKERS_AI_STS_POLICY: ${{ inputs.workers-ai-sts-policy }}
+          WORKERS_AI_STS_ACCOUNT: ${{ inputs.workers-ai-sts-account }}
           WRANGLER_CONFIG: ${{ inputs.wrangler-config }}
           WRANGLER_ENVIRONMENT: ${{ inputs.wrangler-environment }}
           DISPATCH_NAMESPACE: ${{ inputs.dispatch-namespace }}
@@ -424,6 +436,12 @@ jobs:
           if [[ "${HAS_BUILD_ENVIRONMENT}" == "true" && -z "${BUILD_COMMAND}" ]]; then
             echo "::error::build-environment is set, but no build-command would receive it" >&2
             exit 1
+          fi
+          if [[ -n "${WORKERS_AI_STS_POLICY:-}" || -n "${WORKERS_AI_STS_ACCOUNT:-}" ]]; then
+            if [[ -z "${WORKERS_AI_STS_POLICY:-}" || -z "${WORKERS_AI_STS_ACCOUNT:-}" || -z "${BUILD_COMMAND}" ]]; then
+              echo "::error::Workers AI STS requires workers-ai-sts-policy, workers-ai-sts-account and build-command" >&2
+              exit 1
+            fi
           fi
           safe_path='^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
           [[ "${WORKING_DIRECTORY}" =~ ${safe_path} ]]
@@ -700,6 +718,14 @@ jobs:
             "${PACKAGE_MANAGER}" "${args[@]}"
           fi
 
+      - name: Request a Workers AI token from Cloudflare STS
+        if: ${{ inputs.workers-ai-sts-policy != '' }}
+        id: workers-ai-sts
+        uses: tempoxyz/gh-actions/actions/cloudflare-sts@24717f2770e95ee2452624d1bba73314a9782227 # 2026-11-23T08-43-04Z-24717f27
+        with:
+          policy: ${{ inputs.workers-ai-sts-policy }}
+          account: ${{ inputs.workers-ai-sts-account }}
+
       # build-environment reaches only this step, and only the build command's
       # process: it is exported in this shell, never passed as arguments, and the
       # raw secret is unset first. The build command is the caller's own code,
@@ -713,9 +739,17 @@ jobs:
         env:
           BUILD_COMMAND: ${{ inputs.build-command }}
           BUILD_ENVIRONMENT: ${{ secrets.build-environment }}
+          WORKERS_AI_STS_TOKEN: ${{ steps.workers-ai-sts.outputs.token }}
+          WORKERS_AI_STS_ACCOUNT_ID: ${{ steps.workers-ai-sts.outputs.account-id }}
         run: |
           set -euo pipefail
           names=()
+          if [[ -n "${WORKERS_AI_STS_TOKEN:-}" ]]; then
+            export CLOUDFLARE_ACCOUNT_ID="${WORKERS_AI_STS_ACCOUNT_ID:?missing STS account ID}"
+            export CLOUDFLARE_API_TOKEN="${WORKERS_AI_STS_TOKEN}"
+            names+=(CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN)
+          fi
+          unset WORKERS_AI_STS_TOKEN WORKERS_AI_STS_ACCOUNT_ID
           while IFS= read -r line || [[ -n "${line}" ]]; do
             # A secret saved with CRLF line endings would otherwise export each
             # value with a trailing carriage return.

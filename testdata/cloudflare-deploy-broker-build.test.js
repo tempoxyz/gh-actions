@@ -380,6 +380,40 @@ test("keeps the 25 MiB per-file limit", () => {
 const VALIDATE_STEP = "Validate build inputs";
 const PUBLISH_STEP = "Build and publish Container image";
 const CONFIGURATION_STEP = "Stage and hash Worker configuration";
+const BUILD_APPLICATION_STEP = "Build application";
+const WORKERS_AI_STS_STEP = "Request a Workers AI token from Cloudflare STS";
+
+test("Workers AI STS is opt-in and runs immediately before the application build", () => {
+  const order = lines.filter(line => /^      - name: /.test(line)).map(line => line.trim());
+  assert.equal(order[order.indexOf(`- name: ${BUILD_APPLICATION_STEP}`) - 1], `- name: ${WORKERS_AI_STS_STEP}`);
+  assert.ok(step(WORKERS_AI_STS_STEP).some(line => line.trim() === "if: ${{ inputs.workers-ai-sts-policy != '' }}"));
+});
+
+test("Workers AI STS credentials reach the build command alongside caller settings", () => {
+  const env = {
+    ...process.env,
+    BUILD_COMMAND: 'printf "%s\\n" "$CLOUDFLARE_ACCOUNT_ID" "$CLOUDFLARE_API_TOKEN" "$VITE_TEST" "${WORKERS_AI_STS_TOKEN-unset}"',
+    BUILD_ENVIRONMENT: "VITE_TEST=public",
+    WORKERS_AI_STS_ACCOUNT_ID: "account-id",
+    WORKERS_AI_STS_TOKEN: "test-token",
+  };
+  const result = spawnSync("bash", ["-c", script(BUILD_APPLICATION_STEP)], { env, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /account-id\ntest-token\npublic\nunset\n$/);
+});
+
+test("caller settings cannot override the Workers AI STS token", () => {
+  const env = {
+    ...process.env,
+    BUILD_COMMAND: "exit 0",
+    BUILD_ENVIRONMENT: "CLOUDFLARE_API_TOKEN=override",
+    WORKERS_AI_STS_ACCOUNT_ID: "account-id",
+    WORKERS_AI_STS_TOKEN: "test-token",
+  };
+  const result = spawnSync("bash", ["-c", script(BUILD_APPLICATION_STEP)], { env, encoding: "utf8" });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /build-environment sets CLOUDFLARE_API_TOKEN twice/);
+});
 
 test("timeout-minutes is an optional input that keeps the 15-minute default", () => {
   assert.deepEqual(input("timeout-minutes").filter(line => !line.startsWith("description:")), [
