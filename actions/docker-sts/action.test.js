@@ -4,41 +4,55 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const test = require("node:test");
 const { exchange } = require("./main.cjs");
+const { release } = require("./post.cjs");
 
 const jwt = "header.payload.signature";
 const token = "dckr_oat_synthetic";
+const lease_id = "11111111-1111-4111-8111-111111111111.22222222-2222-4222-8222-222222222222";
 const ok = (body) => ({ status: 200, body: JSON.stringify(body) });
 
 function setup(t, responses, overrides = {}) {
   const dir = mkdtempSync(join(tmpdir(), "docker-sts-action-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const output = join(dir, "output");
+  const state = join(dir, "state");
   writeFileSync(output, "");
+  writeFileSync(state, "");
 
   const env = {
-    DOCKER_STS_POLICY: "publish-image",
+    INPUT_POLICY: "publish-image",
     ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token?api-version=2.0&audience=old",
     ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-token",
     GITHUB_OUTPUT: output,
+    GITHUB_STATE: state,
     ...overrides,
   };
   const calls = [];
   const masks = [];
-  const send = async (url, options) => {
-    calls.push({ url: url.href, ...options });
-    return responses[calls.length - 1];
+  const send = async (url, options, body) => {
+    calls.push({ url: url.href, ...options, ...(body === undefined ? {} : { body }) });
+    const response = responses[calls.length - 1];
+    if (response instanceof Error) throw response;
+    return response;
   };
 
   return {
     run: () => exchange(env, send, (mask) => masks.push(mask)),
+    post: (stateOverrides) => release({
+      ...env,
+      ...Object.fromEntries(readFileSync(state, "utf8").trim().split("\n")
+        .filter(Boolean).map((line) => `STATE_${line}`.split("="))),
+      ...stateOverrides,
+    }, send, (message) => masks.push(message), async () => {}),
     calls,
     masks,
     output: () => readFileSync(output, "utf8"),
+    state: () => readFileSync(state, "utf8"),
   };
 }
 
 test("requests the Docker STS audience and publishes only the masked OAT", async (t) => {
-  const action = setup(t, [ok({ value: jwt }), ok({ token, username: "tempoxyz" })]);
+  const action = setup(t, [ok({ value: jwt }), ok({ token, lease_id, username: "tempoxyz" })]);
 
   await action.run();
   assert.deepEqual(action.calls, [
@@ -53,20 +67,22 @@ test("requests the Docker STS audience and publishes only the masked OAT", async
       timeoutMs: 60_000,
     },
   ]);
-  assert.deepEqual(action.masks, [`::add-mask::${jwt}`, `::add-mask::${token}`]);
+  assert.deepEqual(action.masks, [`::add-mask::${jwt}`, `::add-mask::${lease_id}`, `::add-mask::${token}`]);
   assert.equal(action.output(), `token=${token}\n`);
+  assert.equal(action.state(), `identity=publish-image\nlease_id=${lease_id}\n`);
 });
 
 test("passes the requested TTL", async (t) => {
-  const action = setup(t, [ok({ value: jwt }), ok({ token })], { DOCKER_STS_TTL: "5m" });
+  const action = setup(t, [ok({ value: jwt }), ok({ token, lease_id })], { INPUT_TTL: "5m" });
 
   await action.run();
   assert.equal(new URL(action.calls[1].url).searchParams.get("ttl"), "5m");
 });
 
 for (const [name, overrides, error] of [
-  ["malformed policy", { DOCKER_STS_POLICY: "a&ttl=60m" }, /policy/],
-  ["out-of-range TTL", { DOCKER_STS_TTL: "61m" }, /ttl/],
+  ["malformed policy", { INPUT_POLICY: "a&ttl=60m" }, /policy/],
+  ["out-of-range TTL", { INPUT_TTL: "61m" }, /ttl/],
+  ["missing action state", { GITHUB_STATE: "" }, /GITHUB_STATE/],
   ["missing OIDC permission", { ACTIONS_ID_TOKEN_REQUEST_TOKEN: "" }, /id-token: write/],
   ["insecure OIDC endpoint", { ACTIONS_ID_TOKEN_REQUEST_URL: "http://oidc.example" }, /URL is invalid/],
 ]) {
@@ -96,9 +112,51 @@ test("reports an STS refusal without logging its body or repeating the mint", as
 });
 
 test("rejects an unsafe output without emitting a workflow command", async (t) => {
-  const action = setup(t, [ok({ value: jwt }), ok({ token: token + "\nother=unsafe" })]);
+  const action = setup(t, [ok({ value: jwt }), ok({ lease_id, token: token + "\nother=unsafe" })]);
 
   await assert.rejects(action.run(), /valid Docker Hub token/);
-  assert.deepEqual(action.masks, [`::add-mask::${jwt}`]);
+  assert.deepEqual(action.masks, [`::add-mask::${jwt}`, `::add-mask::${lease_id}`]);
   assert.equal(action.output(), "");
+  assert.match(action.state(), /lease_id=/);
+});
+
+test("rejects a missing lease without publishing the token", async (t) => {
+  const action = setup(t, [ok({ value: jwt }), ok({ token })]);
+  await assert.rejects(action.run(), /valid lease ID/);
+  assert.equal(action.output(), "");
+  assert.equal(action.state(), "");
+});
+
+test("post requests fresh OIDC and sends only the saved lease to DELETE", async (t) => {
+  const freshJwt = "new.payload.signature";
+  const action = setup(t, [ok({ value: jwt }), ok({ token, lease_id }), ok({ value: freshJwt }), { status: 204 }]);
+  await action.run();
+  await action.post();
+
+  const [oidc, deletion] = action.calls.slice(2);
+  assert.equal(oidc.url, "https://oidc.example/token?api-version=2.0&audience=dkr-sts.tempoxyz.org");
+  assert.equal(deletion.url, "https://dkr-sts.tempoxyz.org/sts/exchange?identity=publish-image");
+  assert.equal(deletion.method, "DELETE");
+  assert.equal(deletion.headers.authorization, `Bearer ${freshJwt}`);
+  assert.deepEqual(JSON.parse(deletion.body), { lease_id });
+  assert.equal(action.masks.at(-1), "Docker STS lease released.");
+});
+
+test("post retries transient deletion errors and skips cleanup without state", async (t) => {
+  const action = setup(t, [ok({ value: jwt }), {
+    status: 502,
+    body: "sensitive upstream text",
+  }, new Error("HTTPS request timed out"), { status: 204 }]);
+  await action.post();
+  assert.equal(action.calls.length, 0);
+  await action.post({ STATE_identity: "publish-image", STATE_lease_id: lease_id });
+  assert.deepEqual(action.calls.map((call) => call.method), [undefined, "DELETE", "DELETE", "DELETE"]);
+});
+
+test("post neither retries a permanent rejection nor reports its response body", async (t) => {
+  const action = setup(t, [ok({ value: jwt }), { status: 403, body: "sensitive upstream text" }]);
+  await assert.rejects(action.post({ STATE_identity: "publish-image", STATE_lease_id: lease_id }), {
+    message: "Docker STS lease release failed (HTTP 403)",
+  });
+  assert.equal(action.calls.length, 2);
 });
