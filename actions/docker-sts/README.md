@@ -22,13 +22,14 @@ permissions:
   id-token: write
 
 steps:
-  - uses: tempoxyz/gh-actions/actions/docker-sts@main
+  # Pin the reviewed action commit; do not use a mutable branch or tag.
+  - uses: tempoxyz/gh-actions/actions/docker-sts@975fa4e713436bd016338fe21e903e362ceb4a8c
     id: docker-sts
     with:
       policy: my-docker-policy
       ttl: 5m
 
-  - uses: tempoxyz/gh-actions/actions/docker-login@main
+  - uses: tempoxyz/gh-actions/actions/docker-login@975fa4e713436bd016338fe21e903e362ceb4a8c
     with:
       ghcr-token: ${{ github.token }}
       dockerhub-username: tempoxyz
