@@ -144,9 +144,10 @@ it to the same commit as the deploying build so both apply the same checks:
 
 Pass the same inputs as the deploying build. With `publish-container-image`,
 a check runs every Container check, including the instance type, the instance
-cap and the Dockerfile and build context paths. It doesn't log in to Docker
-Hub, build the image or push it. With `unattested-artifact-directory`, a check
-fails if the directory has no file the deploying build would upload.
+cap and the Dockerfile and build context paths. It doesn't request a Docker
+Hub token, log in, build the image or push it. With
+`unattested-artifact-directory`, a check fails if the directory has no file the
+deploying build would upload.
 
 The caller still grants the build job's permissions, because GitHub requires
 them before the job starts. The digest outputs, such as
@@ -157,8 +158,8 @@ empty.
 
 ## Containers
 
-With `publish-container-image: true` and a `dockerhub-oidc-connection-id`, the
-build pushes the Wrangler configuration's one Container image to the private
+With `publish-container-image: true` and a Docker Hub credential, the build
+pushes the Wrangler configuration's one Container image to the private
 `docker.io/tempoxyz/<container name>` repository and attests its digest. The
 broker then creates or updates the Cloudflare Container application, which an
 explicit policy must authorize with the same name, class, repository, instance
@@ -189,9 +190,41 @@ max_instances = 20
   [tempoxyz/cloudflare-deploy-broker#292](https://github.com/tempoxyz/cloudflare-deploy-broker/pull/292)
   accept only `lite` with `max_instances = 1`.
 
-The Docker Hub token lasts as long as the job may, at least five minutes, so a
-long image build can still push. Image builds have no layer cache: raise
-`timeout-minutes` for an image that compiles from source.
+Image builds have no layer cache: raise `timeout-minutes` for an image that
+compiles from source.
+
+The build gets its Docker Hub credential from exactly one of these inputs:
+
+- `docker-sts-policy`: a [Docker STS](https://github.com/tempoxyz/docker-sts#policies)
+  policy that admits the build job. Its subject and `workflows[].ref` are the
+  caller's, and its `jobRef` is this workflow at the commit the caller pins,
+  `tempoxyz/gh-actions/.github/workflows/cloudflare-deploy-broker-build.yml@<commit-sha>`,
+  so moving the pin needs a policy change first. Grant `push` on
+  `tempoxyz/<container name>` alone, with `maxTtlSeconds: 3600`. The build
+  pulls the Dockerfile's base images with the same token, so a Dockerfile that
+  builds from Docker Hub images also needs `"*/*/public": "pull"`. Without
+  `createRepositories`, an admin creates the private repository first.
+
+  The build requests a 60-minute token after `build-command`, immediately
+  before `docker buildx build --push`, so a slow `build-command` doesn't count
+  against it. The Docker STS action's post step revokes the token when the job
+  ends, so it lives from just before the image build until the end of the job,
+  at most 60 minutes. The image build and push must finish within 55 minutes
+  of the request: past that, the build stops with an error rather than push
+  with an expired token, whatever `timeout-minutes` allows. Preparation that
+  takes longer, such as generating large files the image copies, belongs in
+  `build-command`.
+- `dockerhub-oidc-connection-id`: a Docker Hub OIDC connection. The build logs
+  in before the image build, and the token lasts as long as the job may, at
+  least five minutes.
+
+```yaml
+    uses: tempoxyz/gh-actions/.github/workflows/cloudflare-deploy-broker-build.yml@<commit-sha> # <tag>
+    with:
+      publish-container-image: true
+      docker-sts-policy: publish-example
+      timeout-minutes: 30
+```
 
 ## Stage a candidate before promoting it
 

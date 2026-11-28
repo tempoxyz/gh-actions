@@ -388,19 +388,27 @@ test("timeout-minutes is an optional input that keeps the 15-minute default", ()
   assert.ok(lines.includes("    timeout-minutes: ${{ inputs.timeout-minutes }}"));
 });
 
-// Runs the input validation step in a minimal pnpm project.
-function validateInputs({ TIMEOUT_MINUTES, PUBLISH_CONTAINER_IMAGE = "true" }) {
+// Runs the input validation step in a minimal pnpm project. DOCKER_STS_POLICY
+// is left unset unless given, as the broker's contract tests leave it.
+const OIDC_CONNECTION_ID = "11111111-2222-3333-4444-555555555555";
+function validateInputs({
+  TIMEOUT_MINUTES,
+  PUBLISH_CONTAINER_IMAGE = "true",
+  DOCKERHUB_OIDC_CONNECTION_ID = PUBLISH_CONTAINER_IMAGE === "true" ? OIDC_CONNECTION_ID : "",
+  DOCKER_STS_POLICY,
+}) {
   const dir = tempDir();
   fs.mkdirSync(path.join(dir, "app"));
   for (const file of ["wrangler.toml", "package.json", "pnpm-lock.yaml"]) {
     fs.writeFileSync(path.join(dir, "app", file), "{}\n");
   }
   const output = path.join(dir, "github-output");
+  const { DOCKER_STS_POLICY: _unset, ...inherited } = process.env;
   const result = spawnSync("bash", ["-c", script(VALIDATE_STEP)], {
     cwd: dir,
     encoding: "utf8",
     env: {
-      ...process.env,
+      ...inherited,
       WORKING_DIRECTORY: "app",
       INSTALL_DIRECTORY: "app",
       BUILD_COMMAND: "",
@@ -409,7 +417,8 @@ function validateInputs({ TIMEOUT_MINUTES, PUBLISH_CONTAINER_IMAGE = "true" }) {
       DISPATCH_NAMESPACE: "",
       D1_MIGRATIONS_DIRECTORY: "",
       PUBLISH_CONTAINER_IMAGE,
-      DOCKERHUB_OIDC_CONNECTION_ID: PUBLISH_CONTAINER_IMAGE === "true" ? "11111111-2222-3333-4444-555555555555" : "",
+      DOCKERHUB_OIDC_CONNECTION_ID,
+      ...(DOCKER_STS_POLICY === undefined ? {} : { DOCKER_STS_POLICY }),
       ARTIFACT_NAME: "example",
       INSTALL_FILTER: "",
       UNATTESTED_ARTIFACT_DIRECTORY: "",
@@ -432,6 +441,115 @@ test("the Docker Hub token lasts as long as the job may, and at least five minut
   assert.equal(noImage.output, "package-manager=pnpm\n");
   const login = step("Log in to Docker Hub via OIDC").map(line => line.trim());
   assert.ok(login.includes("DOCKERHUB_OIDC_EXPIREIN: ${{ steps.validate.outputs.dockerhub-token-lifetime }}"));
+});
+
+const STS_STEP = "Request a Docker Hub token from Docker STS";
+const STS_LOGIN_STEP = "Log in to Docker Hub with the Docker STS token";
+const OIDC_LOGIN_STEP = "Log in to Docker Hub via OIDC";
+const trimmed = name => step(name).map(line => line.trim());
+
+test("docker-sts-policy is an optional input that defaults off", () => {
+  assert.deepEqual(input("docker-sts-policy").filter(line => !line.startsWith("description:")), [
+    "required: false", "type: string", "default: \"\"",
+  ]);
+});
+
+test("a published image needs exactly one of docker-sts-policy and the OIDC connection", () => {
+  const sts = validateInputs({ TIMEOUT_MINUTES: "120", DOCKERHUB_OIDC_CONNECTION_ID: "", DOCKER_STS_POLICY: "publish-prover" });
+  assert.equal(sts.status, 0, sts.stderr);
+  // The token's lifetime is fixed, so there is no lifetime to pass on.
+  assert.equal(sts.output, "package-manager=pnpm\n");
+  // A caller that predates the input leaves it unset; the OIDC path is unchanged.
+  const oidc = validateInputs({ TIMEOUT_MINUTES: "15" });
+  assert.equal(oidc.status, 0, oidc.stderr);
+  assert.equal(oidc.output, "package-manager=pnpm\ndockerhub-token-lifetime=900\n");
+  for (const [DOCKERHUB_OIDC_CONNECTION_ID, DOCKER_STS_POLICY] of [[OIDC_CONNECTION_ID, "publish-prover"], ["", ""], ["", undefined]]) {
+    const result = validateInputs({ TIMEOUT_MINUTES: "15", DOCKERHUB_OIDC_CONNECTION_ID, DOCKER_STS_POLICY });
+    assert.notEqual(result.status, 0, `${DOCKERHUB_OIDC_CONNECTION_ID} ${DOCKER_STS_POLICY}`);
+    assert.match(result.stderr, /publish-container-image needs exactly one of docker-sts-policy and dockerhub-oidc-connection-id/);
+  }
+});
+
+test("refuses docker-sts-policy without an image to publish, or with a malformed name", () => {
+  const noImage = validateInputs({ TIMEOUT_MINUTES: "15", PUBLISH_CONTAINER_IMAGE: "false", DOCKER_STS_POLICY: "publish-prover" });
+  assert.notEqual(noImage.status, 0);
+  assert.match(noImage.stderr, /docker-sts-policy is set, but publish-container-image is not true/);
+  for (const policy of ["Publish", "-publish", "publish prover", "publish/prover", "a".repeat(65), "publish\nprover"]) {
+    const result = validateInputs({ TIMEOUT_MINUTES: "15", DOCKERHUB_OIDC_CONNECTION_ID: "", DOCKER_STS_POLICY: policy });
+    assert.notEqual(result.status, 0, policy);
+    assert.match(result.stderr, /docker-sts-policy must be a Docker STS policy name/, policy);
+  }
+});
+
+test("the build job may request OIDC tokens", () => {
+  const job = lines.indexOf("  build:");
+  const permissions = lines.indexOf("    permissions:", job);
+  const steps = lines.indexOf("    steps:", job);
+  assert.ok(job !== -1 && permissions > job && permissions < steps);
+  assert.ok(lines.slice(permissions, steps).includes("      id-token: write"));
+});
+
+test("Docker STS issues the token after build-command, right before the image build and push", () => {
+  const order = [STS_STEP, STS_LOGIN_STEP, PUBLISH_STEP].map(name => STEP_NAMES.indexOf(name));
+  assert.ok(STEP_NAMES.indexOf("Build application") < order[0], "after build-command");
+  assert.deepEqual(order, [order[0], order[0] + 1, order[0] + 2]);
+  const sts = trimmed(STS_STEP);
+  assert.ok(sts.includes("uses: tempoxyz/gh-actions/actions/docker-sts@975fa4e713436bd016338fe21e903e362ceb4a8c # 2026-11-28T19-14-36Z-975fa4e7"));
+  assert.ok(sts.includes("id: docker-sts"));
+  assert.ok(sts.includes("policy: ${{ inputs.docker-sts-policy }}"));
+  assert.ok(sts.includes("ttl: 60m"));
+  const login = trimmed(STS_LOGIN_STEP);
+  assert.ok(login.some(line => /^uses: tempoxyz\/gh-actions\/vendor\/docker\/login-action@[0-9a-f]{40} # \S+$/.test(line)));
+  assert.ok(login.includes("username: tempoxyz"));
+  assert.ok(login.includes("password: ${{ steps.docker-sts.outputs.token }}"));
+  const stsOnly = "${{ !inputs.check-only && inputs.publish-container-image && inputs.docker-sts-policy != '' }}";
+  assert.equal(stepIf(STS_STEP), stsOnly);
+  assert.equal(stepIf(STS_LOGIN_STEP), stsOnly);
+  // The OIDC login runs only for a connection, as before.
+  assert.equal(stepIf(OIDC_LOGIN_STEP), "${{ !inputs.check-only && inputs.publish-container-image && inputs.dockerhub-oidc-connection-id != '' }}");
+  assert.ok(trimmed(PUBLISH_STEP).includes("DOCKER_STS_POLICY: ${{ inputs.docker-sts-policy }}"));
+});
+
+// Runs the image step's docker call with a stand-in spawnSync, from the
+// deadline to the error checks that follow it.
+function dockerBuild(env, result) {
+  const body = script(PUBLISH_STEP).split("\n");
+  const start = body.indexOf("const stsMinutes = 55;");
+  const end = body.indexOf("if (build.error) throw build.error;");
+  assert.ok(start !== -1 && end > start, "docker call in the image step");
+  const calls = [];
+  const run = new Function(
+    "process", "spawnSync", "dockerfile", "metadata", "repository", "tag", "buildArgs", "context",
+    `${body.slice(start, end + 1).join("\n")}\nreturn build;`,
+  );
+  const spawn = (command, args, options) => {
+    calls.push({ command, args, options });
+    return result;
+  };
+  try {
+    run({ env }, spawn, "/work/Dockerfile", "/tmp/metadata.json", "docker.io/tempoxyz/example", "sha-1", [], "/work");
+    return { calls };
+  } catch (error) {
+    return { calls, error };
+  }
+}
+
+test("a Docker STS build and push stop after 55 of the token's 60 minutes", () => {
+  const ok = { status: 0 };
+  const sts = dockerBuild({ DOCKER_STS_POLICY: "publish-prover" }, ok);
+  assert.equal(sts.error, undefined);
+  assert.equal(sts.calls.length, 1);
+  assert.equal(sts.calls[0].options.timeout, 55 * 60_000);
+  assert.ok(sts.calls[0].args.includes("--push"));
+  // The OIDC path keeps no deadline of its own: its token lasts the job.
+  for (const env of [{}, { DOCKER_STS_POLICY: "" }]) {
+    const oidc = dockerBuild(env, ok);
+    assert.equal(oidc.error, undefined);
+    assert.equal(oidc.calls[0].options.timeout, undefined);
+  }
+  const timedOut = { status: null, signal: "SIGTERM", error: Object.assign(new Error("spawnSync docker ETIMEDOUT"), { code: "ETIMEDOUT" }) };
+  const late = dockerBuild({ DOCKER_STS_POLICY: "publish-prover" }, timedOut);
+  assert.match(late.error.message, /did not finish within 55 minutes of the Docker STS token request, and the token lasts 60 minutes/);
 });
 
 test("refuses a timeout outside 1 to 120 whole minutes", () => {
