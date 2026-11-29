@@ -18,8 +18,23 @@ The deploy job must grant `id-token: write` and match a deployment policy.
 | `module-digest` | `module-digest` output of the build workflow | Yes | |
 | `host` | Broker hostname, without a scheme, port, or path | No | `cf.tempoxyz.net` |
 | `promotion` | `immediate`, or `staged` to keep the serving version at 100% and the candidate at 0% | No | `immediate` |
+| `notify-slack-on-failure` | DM the person who triggered the workflow when the action fails | No | `true` |
 
 See [`action.yml`](action.yml) for outputs.
+
+## Slack failure notifications
+
+The deploy, promote, and delete-preview actions DM the workflow triggerer
+on failure by default, including the person who initiated a rerun. The
+message is sent as **Cloudflare Deployer** and links to the failed GitHub
+Actions run attempt.
+
+The receiving Slack profile needs a GitHub username. Jobs use their existing
+`id-token: write` permission, and runners with outbound restrictions need
+`slack-notifier.tempoxyz.net:443`. Slack delivery is best effort and the
+deployment failure is reported even when delivery fails.
+
+Set `notify-slack-on-failure: "false"` on an action step to turn off its DM.
 
 ## Usage
 

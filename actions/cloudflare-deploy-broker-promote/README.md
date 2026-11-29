@@ -31,6 +31,9 @@ candidate gets 0%, reachable only through `Cloudflare-Workers-Version-Overrides`
 | `operation-id` | `operation-id` output of the staging deploy step | Yes | |
 | `action` | `promote` or `rollback` | Yes | |
 | `host` | Broker hostname, without a scheme, port, or path | No | `cf.tempoxyz.net` |
+| `notify-slack-on-failure` | DM the person who triggered the workflow when the action fails | No | `true` |
+
+See [Slack failure notifications](../cloudflare-deploy-broker/README.md#slack-failure-notifications) for setup.
 
 ## Outputs
 

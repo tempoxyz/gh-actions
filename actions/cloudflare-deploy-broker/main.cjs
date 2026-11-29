@@ -1,3 +1,4 @@
+const { failAction } = require("./notify-failure.cjs");
 const { databaseIds, namespaceIds } = require("./kv-output.cjs");
 const crypto = require("node:crypto");
 const { brokerAudience, brokerEndpoint } = require("./endpoint.cjs");
@@ -122,7 +123,4 @@ async function main() {
   );
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+main().catch((error) => failAction(error, "deployment"));

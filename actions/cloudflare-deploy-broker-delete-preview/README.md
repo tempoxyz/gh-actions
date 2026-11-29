@@ -19,6 +19,9 @@ succeed. The job must grant `id-token: write`.
 | `worker-name` | Name of the app's Worker | Yes | |
 | `preview-name` | `pr-<number>` to delete; required for merged pull requests | No | |
 | `host` | Broker hostname, without a scheme, port, or path | No | `cf.tempoxyz.net` |
+| `notify-slack-on-failure` | DM the person who triggered the workflow when the action fails | No | `true` |
+
+See [Slack failure notifications](../cloudflare-deploy-broker/README.md#slack-failure-notifications) for setup.
 
 See [`action.yml`](action.yml) for outputs.
 
