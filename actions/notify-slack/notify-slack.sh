@@ -5,7 +5,7 @@
 # policies and posts as the policy's sender. No Slack token reaches the job,
 # and none is returned.
 #
-# Inputs arrive as NOTIFY_* environment variables (action.yml).
+# Inputs arrive as NOTIFY_* environment variables (action.yml or a broker action).
 set -euo pipefail
 
 HOST="slack-notifier.tempoxyz.net"
@@ -13,7 +13,9 @@ MAX_ATTEMPTS=3
 MAX_RETRY_AFTER_SECONDS=60
 
 fail() {
-  echo "::error title=notify-slack::$*"
+  local level=error
+  [[ "${NOTIFY_BEST_EFFORT:-}" != true ]] || level=warning
+  echo "::${level} title=notify-slack::$*"
   exit 1
 }
 
@@ -23,8 +25,14 @@ fail() {
   fail "the job needs \`permissions: id-token: write\`"
 
 channel="${NOTIFY_CHANNEL:-}"
-[[ "$channel" =~ ^([CGDUW][A-Z0-9]{2,31}|#[a-z0-9][a-z0-9._-]{0,79})$ ]] ||
-  fail "channel must be a conversation ID (C…, G…, D…), a member ID (U…, W…) or #channel-name"
+github_login="${channel#github:}"
+if [[ "$channel" == github:* ]]; then
+  [[ "${#github_login}" -le 39 && "$github_login" =~ ^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$ ]] ||
+    fail "github:<username> must contain a valid GitHub username"
+else
+  [[ "$channel" =~ ^([CGDUW][A-Z0-9]{2,31}|#[a-z0-9][a-z0-9._-]{0,79})$ ]] ||
+    fail "channel must be a conversation ID, a member ID, #channel-name or github:<username>"
+fi
 
 policy="${NOTIFY_POLICY:-}"
 if [[ -n "$policy" ]] && { [[ ! "$policy" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || [[ "$policy" == "." || "$policy" == ".." ]]; }; then
@@ -138,10 +146,12 @@ while :; do
     ts="$(field ts 32)"
     [[ "$posted_channel" =~ ^[CGD][A-Z0-9]{2,31}$ && "$ts" =~ ^[0-9]{1,12}\.[0-9]{1,9}$ ]] ||
       fail "slack-notifier accepted the message, but its answer could not be read"
-    {
-      echo "channel=${posted_channel}"
-      echo "ts=${ts}"
-    } >>"$GITHUB_OUTPUT"
+    if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+      {
+        echo "channel=${posted_channel}"
+        echo "ts=${ts}"
+      } >>"$GITHUB_OUTPUT"
+    fi
     echo "Posted to ${posted_channel} as \"$(field username 80)\" (ts ${ts})."
     exit 0
   fi

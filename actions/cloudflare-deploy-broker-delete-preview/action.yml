@@ -19,6 +19,10 @@ inputs:
     description: "Broker hostname without a scheme, port, or path"
     required: false
     default: "cf.tempoxyz.net"
+  notify-slack-on-failure:
+    description: "Send a Slack DM to the person who triggered the workflow if this operation fails"
+    required: false
+    default: "true"
 outputs:
   operation-id:
     description: "Broker operation UUID"

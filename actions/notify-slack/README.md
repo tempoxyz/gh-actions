@@ -8,8 +8,7 @@ policy's sender, with the policy's name and icon. No token is returned to the
 job.
 
 The job needs `id-token: write`, and the repository needs a sender policy in
-slack-notifier that admits the job: a file in `policies/<repository>-<repository ID>/`
-(see its [policies/README.md](https://github.com/tempoxyz/slack-notifier/blob/main/policies/README.md)).
+slack-notifier that admits the job. [Sender policies](https://github.com/tempoxyz/slack-notifier/blob/main/policies/README.md)
 
 ## Inputs
 
@@ -20,7 +19,7 @@ sets it.
 
 | Name              | Description                                                                                          | Required |
 | ----------------- | ---------------------------------------------------------------------------------------------------- | -------- |
-| `channel`         | Conversation ID (`C…`, `G…`, `D…`), a person's member ID (`U…`, `W…`) to DM them, or `#channel-name` | Yes      |
+| `channel`         | Conversation ID (`C…`, `G…`, `D…`), a person's member ID (`U…`, `W…`) to DM them, `#channel-name`, or `github:<username>` to DM via a Slack workspace profile | Yes |
 | `text`            | Message text (mrkdwn). With `blocks` or `attachments`, the notification fallback.                    | \*       |
 | `blocks`          | Block Kit blocks, as a JSON array                                                                    | \*       |
 | `attachments`     | Legacy attachments, as a JSON array                                                                  | \*       |
@@ -32,13 +31,16 @@ sets it.
 | `parse`           | `none` or `full`                                                                                     | No       |
 | `link_names`      | `true` to link `@names` and `#channels` in `text`                                                    | No       |
 | `metadata`        | `{"event_type": "...", "event_payload": {...}}`                                                      | No       |
-| `policy`          | The slack-notifier policy to post under; needed only when several of the repository's policies admit the job | No |
+| `policy`          | The slack-notifier policy to post under; required for organization-wide policies or when several repository policies admit the job | No |
 
 \* At least one of `text`, `blocks` and `attachments`.
 
 Any public channel works without inviting the app. A private channel needs the
 app invited first (`/invite @Tempo Notifier`). A member ID (Slack profile → ⋮ →
-Copy member ID) sends a DM from the app.
+Copy member ID) sends a DM from the app. Use `github:<username>` to DM the
+workspace member who lists that login in their Slack profile. Use the
+GitHub `triggering_actor` context to address whoever started the current
+run attempt.
 
 ## Outputs
 

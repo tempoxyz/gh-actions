@@ -140,9 +140,21 @@ test("DMs a member ID and names a policy when asked", () => {
   assert.equal(result.output, "channel=D0123ABCD\nts=1700000000.000100\n");
 });
 
+test("sends a GitHub profile destination to slack-notifier", () => {
+  const result = run({
+    channel: "github:Example-Dev",
+    text: "Deploy failed",
+    policy: "cloudflare-deploy-broker",
+  }, [ok("D0123ABCD")], { GITHUB_OUTPUT: "" });
+  assert.equal(result.status, 0, result.stdout);
+  assert.deepEqual(result.posts[0].body, { channel: "github:Example-Dev", text: "Deploy failed" });
+  assert.equal(result.output, "");
+});
+
 test("refuses bad inputs before requesting a token", () => {
   for (const [inputs, message] of [
     [{ channel: "general", text: "hi" }, /channel must be/],
+    [{ channel: "github:not/login", text: "hi" }, /valid GitHub username/],
     [{ channel: "C1234", text: "hi", blocks: '{"type":"divider"}' }, /blocks must be a JSON array/],
     [{ channel: "C1234", text: "hi", attachments: "not json" }, /attachments must be a JSON array/],
     [{ channel: "C1234", text: "hi", metadata: "[]" }, /metadata must be a JSON object/],

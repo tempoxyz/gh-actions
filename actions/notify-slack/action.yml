@@ -6,7 +6,7 @@ description: "Post a Slack message through slack-notifier, authenticated with th
 # this workflow sets them.
 inputs:
   channel:
-    description: "Conversation ID (C…, G…, D…), a user's member ID (U…, W…) to DM them, or #channel-name"
+    description: "Conversation ID (C…, G…, D…), a user's member ID (U…, W…) to DM them, #channel-name, or github:<username> to DM a GitHub user via their Slack profile"
     required: true
   text:
     description: "Message text (mrkdwn). Required unless `blocks` or `attachments` is set; with them it is the notification fallback."
@@ -53,7 +53,7 @@ inputs:
     required: false
     default: ""
   policy:
-    description: "slack-notifier sender policy to post under. Needed only when more than one of this repository's policies admits the job."
+    description: "slack-notifier sender policy to post under. Required for organization-wide policies and when several repository policies admit the job."
     required: false
     default: ""
 

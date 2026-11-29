@@ -1,3 +1,4 @@
+const { failAction } = require("../cloudflare-deploy-broker/notify-failure.cjs");
 const {
   brokerAudience,
   brokerEndpoint,
@@ -81,7 +82,4 @@ async function main() {
   );
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+main().catch((error) => failAction(error, "preview deletion"));

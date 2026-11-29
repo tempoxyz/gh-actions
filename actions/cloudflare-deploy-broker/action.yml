@@ -22,6 +22,10 @@ inputs:
     description: "immediate promotes the version; staged keeps the serving version at 100% and the candidate at 0% until cloudflare-deploy-broker-promote ends the rollout"
     required: false
     default: "immediate"
+  notify-slack-on-failure:
+    description: "Send a Slack DM to the person who triggered the workflow if this operation fails"
+    required: false
+    default: "true"
 outputs:
   managed-resources:
     description: "JSON array of owned R2, stream, sink, Pipeline and Queue IDs (no credentials)"
