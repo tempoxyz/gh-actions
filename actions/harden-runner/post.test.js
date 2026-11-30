@@ -26,7 +26,7 @@ test("lease revocation waits for asynchronous telemetry cleanup, even when it fa
 
 test("cleanup subprocess wrappers wait for close without blocking the event loop", async () => {
   for (const run of [
-    (launch) => runHardenRunnerAsync("post", null, launch),
+    (launch) => runHardenRunnerAsync("post", null, { launch }),
     (launch) => retireAsync({ expectedIdentity: "owner", launch }),
   ]) {
     let closed = false;

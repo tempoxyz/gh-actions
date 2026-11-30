@@ -14,6 +14,10 @@ const entrypoints = {
 // fallback for runs GitHub never issues an OIDC token to, such as fork PRs.
 function hardenRunnerEnv(token, env = process.env) {
   const { "INPUT_API-KEY": _ignored, ...inherited } = env;
+  if (env.STATE_step_security_customer && env.STATE_step_security_server_name) {
+    inherited.INPUT_CUSTOMER ||= env.STATE_step_security_customer;
+    inherited["INPUT_SERVER-NAME"] ||= env.STATE_step_security_server_name;
+  }
   if (token === null) {
     return {
       ...inherited,
@@ -32,7 +36,7 @@ function hardenRunnerEnv(token, env = process.env) {
   };
 }
 
-function runHardenRunner(phase, token) {
+function runHardenRunner(phase, token, { env = process.env } = {}) {
   const relative = entrypoints[phase];
   if (!relative) throw new Error(`invalid Harden Runner phase: ${phase}`);
   const script = path.join(
@@ -43,7 +47,7 @@ function runHardenRunner(phase, token) {
   const result = spawnSync(process.execPath, [script], {
     // Keep the API key scoped to Harden Runner instead of exporting it to the
     // environment inherited by later workflow steps.
-    env: hardenRunnerEnv(token),
+    env: hardenRunnerEnv(token, env),
     stdio: "inherit",
   });
   if (result.error) throw result.error;
@@ -52,13 +56,13 @@ function runHardenRunner(phase, token) {
   }
 }
 
-function runHardenRunnerAsync(phase, token, launch = spawn) {
+function runHardenRunnerAsync(phase, token, { env = process.env, launch = spawn } = {}) {
   return new Promise((resolve, reject) => {
     const relative = entrypoints[phase];
     if (!relative) throw new Error(`invalid Harden Runner phase: ${phase}`);
     const script = path.join(__dirname, "../../vendor/step-security/harden-runner", relative);
     const child = launch(process.execPath, [script], {
-      env: hardenRunnerEnv(token),
+      env: hardenRunnerEnv(token, env),
       stdio: "inherit",
     });
     child.once("error", reject);

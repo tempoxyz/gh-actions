@@ -34,11 +34,11 @@ inputs:
     required: false
     default: "false"
   customer:
-    description: "StepSecurity customer name for a registered GitHub Enterprise Server instance"
+    description: "Override the StepSecurity customer supplied by the STS lease for GitHub Enterprise Server"
     required: false
     default: ""
   server-name:
-    description: "GitHub Enterprise Server instance name as registered with StepSecurity"
+    description: "Override the registered GitHub Enterprise Server name supplied by the STS lease"
     required: false
     default: ""
   deploy-on-self-hosted-vm:

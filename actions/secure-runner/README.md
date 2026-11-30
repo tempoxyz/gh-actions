@@ -101,9 +101,10 @@ policies must allow the network access needed to install and use Aegis.
 The action has no outputs. The Aegis binary and audit log live at fixed
 per-platform paths, and the audit log is uploaded as a job artifact at job end.
 
-On GitHub Enterprise Server, pass the StepSecurity customer and registered
-server name as the `customer` and `server-name` inputs to use the appliance's
-policy store.
+On GitHub Enterprise Server, Secure Runner uses the StepSecurity customer and
+registered server name returned with the STS lease. Explicit `customer` and
+`server-name` inputs override the lease values and also work with an STS that
+returns only a credential.
 
 ## Degraded runs
 

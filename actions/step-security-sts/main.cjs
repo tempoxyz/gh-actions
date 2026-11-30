@@ -174,12 +174,21 @@ async function exchangeToken(
   ) {
     throw new Error("Step Security STS response is invalid");
   }
-  return {
+  const { customer, server_name: serverName } = result;
+  const validName = (value) =>
+    typeof value === "string" && value.length > 0 && !/[^A-Za-z0-9._-]/.test(value);
+  // A lease is still usable and must be closed if optional registration
+  // metadata is missing or cannot be passed to Harden Runner.
+  const lease = {
     token: result.token,
     expiresAt: result.expires_at,
     leaseId: result.lease_id,
     rawHost: host,
   };
+  if (validName(customer) && validName(serverName)) {
+    lease.registration = { customer, serverName };
+  }
+  return lease;
 }
 
 async function main({ env = process.env, exchange = exchangeToken } = {}) {
