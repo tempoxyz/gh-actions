@@ -39,7 +39,9 @@ attestation (SLSA provenance signed through Sigstore by `foundry-rs/foundry`'s r
 The rolling `stable` and `nightly` releases are not attested, so `stable` and `nightly` resolve to
 the newest tagged release of that kind through the GitHub API.
 
-The action downloads the tarball, checks the `.sha256`, then runs `gh attestation verify` requiring
+The action downloads the tarball and its `.sha256`. If GitHub returns HTTP 618 after a release
+redirect, it retries from the release URL with a fresh query parameter up to twice. It checks
+the SHA-256, then runs `gh attestation verify` requiring
 provenance from `foundry-rs/foundry` at the resolved tag (or `master` for nightlies), signed by
 `.github/workflows/release.yml`. The action reuses `gh` when it supports the required attestation
 flags. Otherwise, on Linux x86_64 or ARM64 it installs GitHub CLI 2.102.1 under `RUNNER_TEMP`,
