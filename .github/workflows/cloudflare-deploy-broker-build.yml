@@ -2063,7 +2063,7 @@ jobs:
           }
           const manifest = `${JSON.stringify({ schemaVersion: 1, migrations })}\n`;
           if (Buffer.byteLength(manifest) > 2 * 1024 * 1024) {
-            throw new Error("D1 migration manifest exceeds 2 MiB");
+            throw new Error("D1 migration manifest exceeds 2 MiB: the SQL of every migration, which the broker needs to check applied history, must total under 2 MiB");
           }
           const output = resolve(process.env.RUNNER_TEMP, "cloudflare-worker-artifact/d1-migrations.json");
           writeFileSync(output, manifest, { mode: 0o644 });
