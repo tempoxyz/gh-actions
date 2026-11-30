@@ -86,8 +86,8 @@ runs:
         INSTALL_DIR="${RUNNER_TEMP:?}/foundry-bin"
         mkdir -p "$INSTALL_DIR"
 
-        bash "$GITHUB_ACTION_PATH/download-release.sh" "$BASE_URL/$ASSET" "$INSTALL_DIR/$ASSET"
-        bash "$GITHUB_ACTION_PATH/download-release.sh" "$BASE_URL/${ASSET%.tar.gz}.sha256" "$INSTALL_DIR/$ASSET.sha256"
+        bash "$GITHUB_ACTION_PATH/../_shared/download-github-release.sh" "$BASE_URL/$ASSET" "$INSTALL_DIR/$ASSET" --retry 3
+        bash "$GITHUB_ACTION_PATH/../_shared/download-github-release.sh" "$BASE_URL/${ASSET%.tar.gz}.sha256" "$INSTALL_DIR/$ASSET.sha256" --retry 3
         echo "$(awk '{print $1}' "$INSTALL_DIR/$ASSET.sha256")  $INSTALL_DIR/$ASSET" | sha256sum -c
 
         # SLSA provenance signed through Sigstore by Foundry's release workflow, verified against

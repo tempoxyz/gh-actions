@@ -140,8 +140,36 @@ jobs:
           BASE_URL="https://github.com/suzuki-shunsuke/pinact/releases/download/${PINACT_VERSION}"
           INSTALL_DIR="$RUNNER_TEMP/pinact-bin"
           mkdir -p "$INSTALL_DIR"
-          curl -fsSL -o "$INSTALL_DIR/$ASSET" "$BASE_URL/$ASSET"
-          curl -fsSL -o "$INSTALL_DIR/$CHECKSUMS" "$BASE_URL/$CHECKSUMS"
+          download_github_release() (
+            set -euo pipefail
+
+            url=$1
+            destination=$2
+            shift 2
+            partial=$(mktemp "${destination}.XXXXXXXXXX")
+            trap 'rm -f -- "$partial"' EXIT
+
+            # GitHub can serve a cached redirect whose release-asset JWT has expired.
+            # curl --retry doesn't cover HTTP 618. Request a fresh redirect from the
+            # original release URL with a distinct query on each retry.
+            request_url=$url
+            for attempt in 1 2 3; do
+              : > "$partial"
+              if http_status=$(curl -fsSL "$@" --write-out '%{http_code}' --output "$partial" -- "$request_url"); then
+                mv -f -- "$partial" "$destination"
+                exit 0
+              else
+                curl_status=$?
+              fi
+              if [[ "$curl_status" != 22 || "$http_status" != 618 || "$attempt" == 3 ]]; then
+                exit "$curl_status"
+              fi
+              echo "HTTP 618 for ${destination##*/}; requesting a fresh GitHub release redirect" >&2
+              request_url="$url?release_retry=${partial##*.}-$attempt"
+            done
+          )
+          download_github_release "$BASE_URL/$ASSET" "$INSTALL_DIR/$ASSET"
+          download_github_release "$BASE_URL/$CHECKSUMS" "$INSTALL_DIR/$CHECKSUMS"
           grep "  $ASSET$" "$INSTALL_DIR/$CHECKSUMS" > "$INSTALL_DIR/$ASSET.sha256"
           (cd "$INSTALL_DIR" && sha256sum -c "$ASSET.sha256")
           # Attestation check as in actions/setup-pinact: provenance from the pinact repository
@@ -201,7 +229,35 @@ jobs:
           ASSET="actionlint_${ACTIONLINT_VERSION}_linux_${ARCH}.tar.gz"
           INSTALL_DIR="${RUNNER_TEMP:?}/actionlint-bin"
           mkdir -p "$INSTALL_DIR"
-          curl -fsSL --retry 3 -o "$INSTALL_DIR/$ASSET" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${ASSET}"
+          download_github_release() (
+            set -euo pipefail
+
+            url=$1
+            destination=$2
+            shift 2
+            partial=$(mktemp "${destination}.XXXXXXXXXX")
+            trap 'rm -f -- "$partial"' EXIT
+
+            # GitHub can serve a cached redirect whose release-asset JWT has expired.
+            # curl --retry doesn't cover HTTP 618. Request a fresh redirect from the
+            # original release URL with a distinct query on each retry.
+            request_url=$url
+            for attempt in 1 2 3; do
+              : > "$partial"
+              if http_status=$(curl -fsSL "$@" --write-out '%{http_code}' --output "$partial" -- "$request_url"); then
+                mv -f -- "$partial" "$destination"
+                exit 0
+              else
+                curl_status=$?
+              fi
+              if [[ "$curl_status" != 22 || "$http_status" != 618 || "$attempt" == 3 ]]; then
+                exit "$curl_status"
+              fi
+              echo "HTTP 618 for ${destination##*/}; requesting a fresh GitHub release redirect" >&2
+              request_url="$url?release_retry=${partial##*.}-$attempt"
+            done
+          )
+          download_github_release "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${ASSET}" "$INSTALL_DIR/$ASSET" --retry 3
           echo "${SHA256}  ${INSTALL_DIR}/${ASSET}" | sha256sum --check --strict
           tar -xzf "$INSTALL_DIR/$ASSET" -C "$INSTALL_DIR" actionlint
           echo "$INSTALL_DIR" >> "$GITHUB_PATH"

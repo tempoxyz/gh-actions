@@ -88,9 +88,9 @@ runs:
         BIN_DIR="$TMP/bin"
         rm -rf "$TMP"
         mkdir -p "$BIN_DIR"
-        curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
-          --output "$ARCHIVE" \
-          "https://github.com/dertin/cargo-cooldown/releases/download/v${CARGO_COOLDOWN_VERSION}/${ASSET}"
+        bash "$GITHUB_ACTION_PATH/../_shared/download-github-release.sh" \
+          "https://github.com/dertin/cargo-cooldown/releases/download/v${CARGO_COOLDOWN_VERSION}/${ASSET}" "$ARCHIVE" \
+          --proto '=https' --tlsv1.2 --retry 3
         if command -v sha256sum >/dev/null; then
           echo "$EXPECTED_ARCHIVE  $ARCHIVE" | sha256sum --check --strict
         elif command -v shasum >/dev/null; then
@@ -135,7 +135,8 @@ runs:
         $binDir = Join-Path $tmp "bin"
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Force $binDir | Out-Null
-        Invoke-WebRequest -Uri "https://github.com/dertin/cargo-cooldown/releases/download/v$env:CARGO_COOLDOWN_VERSION/$asset" -OutFile $archive
+        $releaseUrl = "https://github.com/dertin/cargo-cooldown/releases/download/v$env:CARGO_COOLDOWN_VERSION/$asset"
+        & (Join-Path $env:GITHUB_ACTION_PATH '../_shared/download-github-release.ps1') $releaseUrl $archive
         $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
         if ($actual -ne $env:CARGO_COOLDOWN_SHA256_WINDOWS_X64) {
           Write-Error "cargo-cooldown: checksum mismatch for $asset"

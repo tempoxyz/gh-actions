@@ -78,7 +78,35 @@ jobs:
           ASSET="mold-${MOLD_VERSION}-${ARCH}-linux.tar.gz"
           TMP="${RUNNER_TEMP:?}/mold"
           mkdir -p "$TMP"
-          curl -fsSL --retry 3 -o "$TMP/$ASSET" "https://github.com/rui314/mold/releases/download/v${MOLD_VERSION}/${ASSET}"
+          download_github_release() (
+            set -euo pipefail
+
+            url=$1
+            destination=$2
+            shift 2
+            partial=$(mktemp "${destination}.XXXXXXXXXX")
+            trap 'rm -f -- "$partial"' EXIT
+
+            # GitHub can serve a cached redirect whose release-asset JWT has expired.
+            # curl --retry doesn't cover HTTP 618. Request a fresh redirect from the
+            # original release URL with a distinct query on each retry.
+            request_url=$url
+            for attempt in 1 2 3; do
+              : > "$partial"
+              if http_status=$(curl -fsSL "$@" --write-out '%{http_code}' --output "$partial" -- "$request_url"); then
+                mv -f -- "$partial" "$destination"
+                exit 0
+              else
+                curl_status=$?
+              fi
+              if [[ "$curl_status" != 22 || "$http_status" != 618 || "$attempt" == 3 ]]; then
+                exit "$curl_status"
+              fi
+              echo "HTTP 618 for ${destination##*/}; requesting a fresh GitHub release redirect" >&2
+              request_url="$url?release_retry=${partial##*.}-$attempt"
+            done
+          )
+          download_github_release "https://github.com/rui314/mold/releases/download/v${MOLD_VERSION}/${ASSET}" "$TMP/$ASSET" --retry 3
           echo "$EXPECTED  $TMP/$ASSET" | sha256sum -c
           SUDO=""
           [ "$(id -u)" = 0 ] || SUDO=sudo
