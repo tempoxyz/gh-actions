@@ -22,7 +22,7 @@ async function main({
   if (inlinePolicy || token !== "") {
     try {
       await flush({ env });
-      await run("post", inlinePolicy ? null : token);
+      await run("post", inlinePolicy ? null : token, { env });
     } catch (error) {
       if (!startFailed) errors.push(error);
       else {

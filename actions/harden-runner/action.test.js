@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const os = require("node:os");
+const vm = require("node:vm");
 const { hardenRunnerEnv } = require("./run.cjs");
 const { main: preMain } = require("./pre.cjs");
 const { main: mainMain } = require("./main.cjs");
@@ -91,7 +92,7 @@ test("exchanges the STS credential before Harden Runner's pre-job hook", () => {
   const pre = fs.readFileSync(path.join(__dirname, "pre.cjs"), "utf8");
   assert.ok(
     pre.indexOf("await exchange(") <
-      pre.indexOf("startHardenRunner(run, result.token, env)"),
+      pre.indexOf("startHardenRunner(run, result.token,"),
     "the STS exchange must finish before Harden Runner initializes",
   );
   const env = hardenRunnerEnv("step_test_short_lived_api_key", {
@@ -156,7 +157,7 @@ test("runs Harden Runner with the inline policy when no OIDC token is available"
 
 test("pre falls back to the inline policy only for pull_request runs without OIDC", async () => {
   const calls = [];
-  const run = (...args) => calls.push(args);
+  const run = (phase, token) => calls.push([phase, token]);
   const exchange = async () => {
     throw new Error("the STS must not be contacted without an OIDC token");
   };
@@ -204,7 +205,7 @@ test("pre exchanges the STS credential whenever an OIDC token is available", asy
   await capturedLogs(() =>
     preMain({
       env: { ...oidcEnv, GITHUB_EVENT_NAME: "pull_request", GITHUB_STATE: state },
-      run: (...args) => calls.push(args),
+      run: (phase, token) => calls.push([phase, token]),
       exchange: async (endpoint) => {
         endpoints.push(endpoint);
         return {
@@ -225,6 +226,139 @@ test("pre exchanges the STS credential whenever an OIDC token is available", asy
   );
 });
 
+test("the lease registration reaches Harden Runner during setup, main, and cleanup", async () => {
+  const state = stateFile();
+  const token = "step_test_short_lived_api_key";
+  const calls = [];
+  const run = (phase, apiKey, { env }) => {
+    const child = hardenRunnerEnv(apiKey, env);
+    calls.push([phase, child.INPUT_CUSTOMER, child["INPUT_SERVER-NAME"]]);
+  };
+  const inputs = { INPUT_CUSTOMER: "", "INPUT_SERVER-NAME": "" };
+  await capturedLogs(() =>
+    preMain({
+      env: { ...oidcEnv, ...inputs, GITHUB_STATE: state, GITHUB_SERVER_URL: "https://github.example.com" },
+      run,
+      exchange: async () => ({
+        token,
+        leaseId: "11111111-1111-4111-8111-111111111111",
+        rawHost: "ss-sts.tempoxyz.net",
+        registration: { customer: "example-customer", serverName: "example-server" },
+      }),
+    }),
+  );
+  const savedState = Object.fromEntries(
+    fs.readFileSync(state, "utf8").trimEnd().split("\n").map((line) => {
+      const [key, value] = line.split("=", 2);
+      return [`STATE_${key}`, value];
+    }),
+  );
+  const env = { ...inputs, ...savedState };
+  mainMain({ env, run });
+  let revoked = false;
+  await postMain({ env, run, revoke: async () => { revoked = true; } });
+
+  assert.deepEqual(calls, [
+    ["pre", "example-customer", "example-server"],
+    ["main", "example-customer", "example-server"],
+    ["post", "example-customer", "example-server"],
+  ]);
+  assert.equal(revoked, true);
+});
+
+test("explicit enterprise inputs override the STS lease registration", () => {
+  const env = hardenRunnerEnv("step_test_short_lived_api_key", {
+    STATE_step_security_customer: "example-customer",
+    STATE_step_security_server_name: "example-server",
+    INPUT_CUSTOMER: "explicit-customer",
+    "INPUT_SERVER-NAME": "explicit-server",
+  });
+  assert.equal(env.INPUT_CUSTOMER, "explicit-customer");
+  assert.equal(env["INPUT_SERVER-NAME"], "explicit-server");
+});
+
+test("Enterprise Cloud retains the normal policy-store path in every vendor bundle", () => {
+  const vendor = path.join(__dirname, "../../vendor/step-security/harden-runner");
+  for (const entry of ["dist/pre/index.js", "dist/index.js", "dist/post/index.js"]) {
+    const source = fs.readFileSync(path.join(vendor, entry), "utf8");
+    const classifier = source.match(/^function (?:common_)?isGHES\([^\n]+\) \{[\s\S]*?^\}/m);
+    assert.ok(classifier, `GHES detection is missing from ${entry}`);
+    const isGHES = vm.runInNewContext(`(${classifier[0]})`, { URL });
+    assert.equal(isGHES("https://company.ghe.com"), false, entry);
+    assert.equal(isGHES("https://github.com/"), false, entry);
+    assert.equal(isGHES("https://github.example.com"), true, entry);
+    assert.equal(isGHES("https://company.ghe.com.example.org"), true, entry);
+  }
+});
+
+test("a successful lease without GHES registration warns, uses the inline policy, and is revoked", async () => {
+  const state = stateFile();
+  const calls = [];
+  const run = (phase, token) => calls.push([phase, token]);
+  const result = {
+    token: "step_test_short_lived_api_key",
+    leaseId: "11111111-1111-4111-8111-111111111111",
+    rawHost: "example.net",
+  };
+  const { lines } = await capturedLogs(() =>
+    preMain({
+      env: {
+        ...oidcEnv,
+        GITHUB_STATE: state,
+        GITHUB_SERVER_URL: "https://github.example.com",
+        INPUT_CUSTOMER: "explicit-customer",
+        "INPUT_SERVER-NAME": " ",
+        "INPUT_EGRESS-POLICY": "block",
+      },
+      run,
+      exchange: async () => result,
+    }),
+  );
+  assert.ok(lines.some((line) =>
+    line.startsWith("::warning title=StepSecurity policy store unavailable::") &&
+    line.includes("both customer and server-name") &&
+    line.includes("inline block policy"),
+  ));
+  const saved = fs.readFileSync(state, "utf8");
+  assert.match(saved, /^inline_policy=true$/m);
+  assert.match(saved, /^lease_id=11111111-1111-4111-8111-111111111111$/m);
+  const env = { STATE_inline_policy: "true", STATE_token: result.token };
+  mainMain({ env, run });
+  let revoked = false;
+  await postMain({ env, run, revoke: async () => { revoked = true; } });
+  assert.deepEqual(calls, [["pre", null], ["main", null], ["post", null]]);
+  assert.equal(revoked, true);
+});
+
+test("Enterprise Cloud and GHES with manual registration use a lease without registration metadata", async () => {
+  for (const inputs of [
+    { GITHUB_SERVER_URL: "https://company.ghe.com" },
+    {
+      GITHUB_SERVER_URL: "https://github.example.com",
+      INPUT_CUSTOMER: "explicit-customer",
+      "INPUT_SERVER-NAME": "explicit-server",
+    },
+  ]) {
+    const state = stateFile();
+    const token = "step_test_short_lived_api_key";
+    const calls = [];
+    const { lines } = await capturedLogs(() =>
+      preMain({
+        env: { ...oidcEnv, ...inputs, GITHUB_STATE: state },
+        run: (phase, key) => calls.push([phase, key]),
+        exchange: async () => ({
+          token,
+          leaseId: "11111111-1111-4111-8111-111111111111",
+          rawHost: "example.net",
+        }),
+      }),
+    );
+    assert.deepEqual(calls, [["pre", token]]);
+    assert.doesNotMatch(lines.join("\n"), /::warning/);
+    assert.doesNotMatch(fs.readFileSync(state, "utf8"), /inline_policy/);
+  }
+});
+
 test("skips Harden Runner cleanly on Windows ARM64", async () => {
   const calls = [];
   const state = stateFile();
@@ -236,7 +370,7 @@ test("skips Harden Runner cleanly on Windows ARM64", async () => {
         RUNNER_OS: "Windows",
         RUNNER_ARCH: "ARM64",
       },
-      run: (...args) => calls.push(args),
+      run: (phase, token) => calls.push([phase, token]),
       exchange: async () => {
         throw new Error("the STS must not be contacted on an unsupported runner");
       },
@@ -252,12 +386,12 @@ test("skips Harden Runner cleanly on Windows ARM64", async () => {
 
   mainMain({
     env: { STATE_unsupported_platform: "true" },
-    run: (...args) => calls.push(args),
+    run: (phase, token) => calls.push([phase, token]),
   });
   let revocations = 0;
   await postMain({
     env: { STATE_unsupported_platform: "true" },
-    run: (...args) => calls.push(args),
+    run: (phase, token) => calls.push([phase, token]),
     revoke: async () => {
       revocations += 1;
     },
@@ -276,7 +410,7 @@ test("explicit disable-enforcement mode skips every Harden Runner entrypoint", a
         GITHUB_STATE: state,
         "INPUT_DISABLE-ENFORCEMENT": "true",
       },
-      run: (...args) => calls.push(args),
+      run: (phase, token) => calls.push([phase, token]),
       exchange: async () => {
         throw new Error("the STS must not be contacted when enforcement is disabled");
       },
@@ -292,12 +426,12 @@ test("explicit disable-enforcement mode skips every Harden Runner entrypoint", a
 
   mainMain({
     env: { STATE_enforcement_disabled: "true" },
-    run: (...args) => calls.push(args),
+    run: (phase, token) => calls.push([phase, token]),
   });
   let revocations = 0;
   await postMain({
     env: { STATE_enforcement_disabled: "true" },
-    run: (...args) => calls.push(args),
+    run: (phase, token) => calls.push([phase, token]),
     revoke: async () => {
       revocations += 1;
     },
@@ -308,7 +442,7 @@ test("explicit disable-enforcement mode skips every Harden Runner entrypoint", a
 
 test("main and post honour the inline-policy state", async () => {
   const calls = [];
-  const run = (...args) => calls.push(args);
+  const run = (phase, token) => calls.push([phase, token]);
 
   mainMain({ env: { STATE_inline_policy: "true" }, run });
   mainMain({ env: { STATE_token: "step_test_short_lived_api_key" }, run });
@@ -437,7 +571,7 @@ test("pre degrades to the inline policy whenever no STS credential can be obtain
           GITHUB_STATE: state,
           "INPUT_STEP-SECURITY-STS-HOST": "ss-sts.tempoxyz.dev",
         },
-        run: (...args) => calls.push(args),
+        run: (phase, token) => calls.push([phase, token]),
         exchange: async () => {
           throw new Error(reason);
         },
@@ -468,7 +602,7 @@ test("pre reports a paused Step Security STS as disabled with its reason", async
         "INPUT_STEP-SECURITY-STS-HOST": "ss-sts.tempoxyz.dev",
         "INPUT_EGRESS-POLICY": "block",
       },
-      run: (...args) => calls.push(args),
+      run: (phase, token) => calls.push([phase, token]),
       exchange: async () => {
         throw new ServiceDisabledError("Step Security STS", "ss-sts.tempoxyz.dev", "Paused");
       },
@@ -525,7 +659,7 @@ test("pre still fails on an invalid STS host input before any request", async ()
           GITHUB_STATE: state,
           "INPUT_STEP-SECURITY-STS-HOST": "https://ss-sts.tempoxyz.net",
         },
-        run: (...args) => calls.push(args),
+        run: (phase, token) => calls.push([phase, token]),
         exchange: async () => {
           throw new Error("the STS must not be contacted with an invalid host");
         },
@@ -540,7 +674,7 @@ test("pre still fails on an invalid STS host input before any request", async ()
 
 test("main and post treat a degraded run like the fork fallback", async () => {
   const calls = [];
-  const run = (...args) => calls.push(args);
+  const run = (phase, token) => calls.push([phase, token]);
   mainMain({ env: { STATE_inline_policy: "true" }, run });
   let revocations = 0;
   await postMain({
@@ -603,7 +737,7 @@ test("pre degrades when Harden Runner's own pre-job entrypoint fails", async () 
 
 test("main skips Harden Runner after a failed start", () => {
   const calls = [];
-  const run = (...args) => calls.push(args);
+  const run = (phase, token) => calls.push([phase, token]);
   mainMain({ env: { STATE_start_failed: "true", STATE_token: "step_test_short_lived_api_key" }, run });
   mainMain({ env: { STATE_start_failed: "true", STATE_inline_policy: "true" }, run });
   assert.deepEqual(calls, []);

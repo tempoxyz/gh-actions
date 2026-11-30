@@ -269,6 +269,44 @@ test("exchangeToken returns the minted lease", async () => {
   assert.deepEqual(attempts, { oidc: 1, status: 1, sts: 1 });
 });
 
+test("exchangeToken returns the optional registration on an enterprise lease", async () => {
+  const { exchange } = scriptedExchange({
+    sts: [{
+      ...leaseIssued,
+      body: JSON.stringify({
+        ...JSON.parse(leaseIssued.body),
+        customer: "example-customer",
+        server_name: "example-server",
+      }),
+    }],
+  });
+
+  assert.deepEqual((await exchange()).registration, {
+    customer: "example-customer",
+    serverName: "example-server",
+  });
+});
+
+test("invalid or partial registration metadata leaves the lease usable for cleanup", async () => {
+  for (const registration of [
+    { customer: "example-customer" },
+    { customer: "example-customer", server_name: "invalid::server" },
+    { customer: "example-customer", server_name: "example-server\n" },
+  ]) {
+    const { exchange } = scriptedExchange({
+      sts: [{
+        ...leaseIssued,
+        body: JSON.stringify({ ...JSON.parse(leaseIssued.body), ...registration }),
+      }],
+    });
+
+    const lease = await exchange();
+    assert.equal(lease.registration, undefined);
+    assert.equal(lease.leaseId, leaseId);
+    assert.equal(lease.token, "step_test_short_lived_api_key");
+  }
+});
+
 test("a disabled STS fails the exchange with its reason before any OIDC or exchange request", async () => {
   const { attempts, exchange } = scriptedExchange({ status: [statusDisabled], sts: [leaseIssued] });
   await assert.rejects(exchange(), (error) => {

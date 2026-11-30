@@ -970,8 +970,8 @@ actions:
       Node action; runs dist/index.js. excluded: src/, __test__/, docs/, tsconfig*.json,
       jest.config.*, .eslintrc*, .eslintignore, .prettierrc*, .prettierignore, package-lock.json,
       **/*.test.* Manual: Keep the upstream package-lock.json so dependency scanners resolve the
-      pinned release's dependency versions instead of current versions from manifest ranges.
-      Manual: security_patches bumps @actions/core to ^2.0.3 (and the dev undici to ^6.29.1) so
+      pinned release's dependency versions instead of current versions from manifest ranges. Manual:
+      security_patches bumps @actions/core to ^2.0.3 (and the dev undici to ^6.29.1) so
       @actions/http-client 3.0.2 bundles undici 6.29.1 instead of 5.29.0 and @fastify/busboy 2.1.1;
       the patch is package.json, package-lock.json and dist/index.js after npm install
       --ignore-scripts and npm run build at the pinned commit. Drop it once upstream ships the bump.
@@ -1085,8 +1085,10 @@ actions:
   - name: step-security/harden-runner
     ref: main
     ref_type: branch
-    sha: e14015d583714f6e62063499dc959a02595150a1
+    sha: aebdcf6156ab6691adf63218240e476564a1ed4c
     strip_dev_dependencies: true
+    security_patches:
+      - vendor/patches/harden-runner-enterprise-cloud.patch
     exclude:
       - src/
       - images/
@@ -1102,6 +1104,7 @@ actions:
       images/, docs/, tsconfig*.json, jest.config.*, .eslintrc*, package-lock.json, **/*.test.*,
       osv-scanner.toml. Development dependencies are removed from package.json because the
       checked-in dist bundles run directly and no packages are installed at runtime.
+      The local patch preserves cloud policy lookup on Enterprise Cloud data-residency hosts.
 
   - name: taiki-e/install-action
     ref: main

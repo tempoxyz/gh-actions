@@ -6,8 +6,9 @@ const {
 } = require("../step-security-sts/main.cjs");
 const { endpoint } = require("../step-security-sts/http.cjs");
 const { disabledMessage, isServiceDisabled } = require("../step-security-sts/status.cjs");
+const { isGitHubEnterpriseServer } = require("../github-server.cjs");
 const { warning } = require("./annotations.cjs");
-const { runHardenRunner } = require("./run.cjs");
+const { registrationInputs, runHardenRunner } = require("./run.cjs");
 
 // GitHub state key recorded when Harden Runner runs without the policy store,
 // either because a fork pull request received no OIDC token or because no
@@ -62,7 +63,7 @@ function enforcementDisabled(env = process.env) {
 // without Harden Runner, which the warning says plainly.
 function startHardenRunner(run, token, env) {
   try {
-    run("pre", token);
+    run("pre", token, { env });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     warning(
@@ -157,10 +158,32 @@ async function main({
     return;
   }
   maskSecret(result.token);
-  append(required("GITHUB_STATE", env), "token", result.token);
-  append(required("GITHUB_STATE", env), "lease_id", result.leaseId);
-  append(required("GITHUB_STATE", env), "sts_host", result.rawHost);
-  startHardenRunner(run, result.token, env);
+  const state = required("GITHUB_STATE", env);
+  append(state, "token", result.token);
+  append(state, "lease_id", result.leaseId);
+  append(state, "sts_host", result.rawHost);
+  const runnerEnv = { ...env };
+  if (result.registration) {
+    const { customer, serverName } = result.registration;
+    append(state, "step_security_customer", customer);
+    append(state, "step_security_server_name", serverName);
+    runnerEnv.STATE_step_security_customer = customer;
+    runnerEnv.STATE_step_security_server_name = serverName;
+  }
+  const { INPUT_CUSTOMER: customer, "INPUT_SERVER-NAME": serverName } = registrationInputs(runnerEnv);
+  if (isGitHubEnterpriseServer(env.GITHUB_SERVER_URL) && (!customer || !serverName)) {
+    warning(
+      "GitHub Enterprise Server requires both customer and server-name from the StepSecurity STS lease " +
+        `or the action inputs. Harden Runner will use the workflow's inline ${inlineEgressPolicy(env)} policy. ` +
+        "Stored egress policies and the StepSecurity self-hosted agent are unavailable without the registration.",
+      "StepSecurity policy store unavailable",
+      env,
+    );
+    append(state, INLINE_POLICY_STATE, "true");
+    startHardenRunner(run, null, runnerEnv);
+    return;
+  }
+  startHardenRunner(run, result.token, runnerEnv);
 }
 
 if (require.main === module) {

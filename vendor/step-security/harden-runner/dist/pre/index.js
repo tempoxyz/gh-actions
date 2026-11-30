@@ -85161,6 +85161,8 @@ function detectThirdPartyRunnerProvider() {
         return "warp";
     if (runnerName.startsWith("blacksmith-"))
         return "blacksmith";
+    if (runnerName.startsWith("avrea-exe-"))
+        return "avrea";
     return null;
 }
 function utils_getAnnotationLogs(platform) {
@@ -85174,6 +85176,14 @@ function utils_getAnnotationLogs(platform) {
         default:
             throw new Error("platform not supported");
     }
+}
+// Replaces the query string of signed S3 URLs, which carries the request's
+// credentials and signature, before agent output is printed to the job log.
+// Other URLs and all other text are left unchanged.
+const URL_WITH_QUERY = /(https?:\/\/[^\s"'?\\]+)\?((?:[^\s"'\\]|\\u0026)*)/g;
+const SIGNED_QUERY = /X-Amz-(Signature|Credential|Security-Token)=/i;
+function redactSignedUrls(text) {
+    return text.replace(URL_WITH_QUERY, (match, base, query) => SIGNED_QUERY.test(query) ? `${base}?REDACTED` : match);
 }
 
 ;// CONCATENATED MODULE: ./src/common.ts
@@ -85190,8 +85200,16 @@ var __awaiter = (undefined && undefined.__awaiter) || function (thisArg, _argume
 
 
 function printInfo(web_url) {
+    let repository = process.env["GITHUB_REPOSITORY"];
+    if (isGHES()) {
+        const inputs = getGHESInputs();
+        if (!inputs) {
+            return;
+        }
+        repository = `${inputs.customer}::${inputs.server_name}::${repository}`;
+    }
     console.log("\x1b[32m%s\x1b[0m", "View security insights and recommended policy at:");
-    console.log(`${web_url}/github/${process.env["GITHUB_REPOSITORY"]}/actions/runs/${process.env["GITHUB_RUN_ID"]}`);
+    console.log(`${web_url}/github/${repository}/actions/runs/${process.env["GITHUB_RUN_ID"]}`);
 }
 const processLogLine = (line, tableEntries) => {
     if (line.includes("pid") &&
@@ -85286,6 +85304,21 @@ const ARC_RUNNER_MESSAGE = "Workflow is currently being executed in ARC based ru
 const ARM64_RUNNER_MESSAGE = "ARM runners are not supported in the Harden-Runner community tier.";
 const ARM64_WINDOWS_RUNNER_MESSAGE = "Windows ARM runners are not yet supported by Harden-Runner.";
 const UBUNTU_SLIM_MESSAGE = "This job is running on an ubuntu-slim runner. Harden Runner is not supported on ubuntu-slim runners. This job will not be monitored.";
+function isGHES(serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com") {
+    const { hostname } = new URL(serverUrl);
+    return hostname !== "github.com" && !hostname.endsWith(".ghe.com");
+}
+function getGHESInputs(inputs = {
+    customer: lib_core.getInput("customer"),
+    server_name: lib_core.getInput("server-name"),
+}) {
+    const { customer, server_name } = inputs;
+    if (!customer || !server_name) {
+        lib_core.info("customer and server-name inputs are required in GitHub Enterprise Server (GHES) environments.");
+        return undefined;
+    }
+    return { customer, server_name };
+}
 
 ;// CONCATENATED MODULE: external "node:fs"
 const external_node_fs_namespaceObject = require("node:fs");
@@ -85344,6 +85377,8 @@ const STEPSECURITY_ENV = "agent"; // agent or int
 const configs_STEPSECURITY_API_URL = `https://${STEPSECURITY_ENV}.api.stepsecurity.io/v1`;
 const STEPSECURITY_TELEMETRY_URL = "https://prod.app-api.stepsecurity.io/v1";
 const STEPSECURITY_WEB_URL = "https://app.stepsecurity.io";
+// OIDC audience the secure-registry session API accepts.
+const SECURE_REGISTRY_AUDIENCE = "stepsecurity-secure-registry";
 
 ;// CONCATENATED MODULE: ./src/policy-utils.ts
 var policy_utils_awaiter = (undefined && undefined.__awaiter) || function (thisArg, _arguments, P, generator) {
@@ -85472,6 +85507,16 @@ function mergeConfigs(localConfig, remoteConfig) {
     }
     return localConfig;
 }
+function includeGHESServerEndpoint(allowedEndpoints, isGHES, serverUrl) {
+    if (!isGHES || !allowedEndpoints.trim() || !serverUrl) {
+        return allowedEndpoints;
+    }
+    const endpoint = `${new URL(serverUrl).hostname}:*`;
+    if (allowedEndpoints.split(/\s+/).includes(endpoint)) {
+        return allowedEndpoints;
+    }
+    return `${allowedEndpoints.trim()} ${endpoint}`;
+}
 function sleep(ms) {
     return new Promise((resolve) => {
         setTimeout(resolve, ms);
@@ -85534,6 +85579,44 @@ function echo(content) {
     external_child_process_.execFileSync("echo", [content]);
 }
 
+;// CONCATENATED MODULE: ./src/monitor.ts
+var monitor_awaiter = (undefined && undefined.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
+
+// Posts to the /monitor endpoint, making up to 3 attempts with a 3s timeout each.
+// A timeout, a network error, or a status other than 200/409 is retried. 200 and
+// 409 (Harden Runner unavailable) are final. Returns the last response received,
+// or undefined if no attempt got a response.
+function postMonitor(url, body, apiUrl) {
+    return monitor_awaiter(this, void 0, void 0, function* () {
+        let resp;
+        for (let retry = 0; retry < 3; retry++) {
+            try {
+                resp = yield fetch(url, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify(body),
+                    signal: AbortSignal.timeout(3000),
+                });
+                if (resp.status === 200 || String(resp.status) === STATUS_HARDEN_RUNNER_UNAVAILABLE)
+                    break;
+                console.log(`monitor call returned ${resp.status} (attempt ${retry + 1}/3)`);
+            }
+            catch (e) {
+                console.log(`error in connecting to ${apiUrl} (attempt ${retry + 1}/3): ${e}`);
+            }
+        }
+        return resp;
+    });
+}
+
 ;// CONCATENATED MODULE: ./src/tls-inspect.ts
 var tls_inspect_awaiter = (undefined && undefined.__awaiter) || function (thisArg, _arguments, P, generator) {
     function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
@@ -85546,9 +85629,18 @@ var tls_inspect_awaiter = (undefined && undefined.__awaiter) || function (thisAr
 };
 
 
+
 function isTLSEnabled(owner) {
     return tls_inspect_awaiter(this, void 0, void 0, function* () {
-        const tlsStatusEndpoint = `${configs_STEPSECURITY_API_URL}/github/${owner}/actions/tls-inspection-status`;
+        let tlsStatusOwner = owner;
+        if (isGHES()) {
+            const inputs = getGHESInputs();
+            if (!inputs) {
+                return false;
+            }
+            tlsStatusOwner = `${inputs.customer}::${inputs.server_name}::${owner}`;
+        }
+        const tlsStatusEndpoint = `${configs_STEPSECURITY_API_URL}/github/${tlsStatusOwner}/actions/tls-inspection-status`;
         lib_core.info(`[!] Checking TLS_STATUS: ${owner}`);
         try {
             const resp = yield fetch(tlsStatusEndpoint, {
@@ -85582,19 +85674,20 @@ var external_crypto_ = __nccwpck_require__(6982);
 
 const CHECKSUMS = {
     tls: {
-        amd64: "b4efa8356de128c3daba6a7e334779877faafb08b49f9a4ef4152826c66ff4c2", // v1.9.1
-        arm64: "0e93ad693d562448fd62e322c8e165caba3de123c9cd631e2bdc2d4dbb4e091a", // v1.9.1
+        amd64: "c794a3ee8ba799519ebc718adec5b9ae79ad3ea6a48aa5a4a80cb19434766463", // v1.9.6
+        arm64: "f9732189aed33feec7f1927891ac8e8fe1d15df1d5895dcfcc02e0939a0d0b5e", // v1.9.6
     },
     non_tls: {
-        amd64: "4fca42590557ad92e50bd99cf81eba527d0699ac05dd11dfb0c795f48ae63e26", // v0.16.3
+        amd64: "9db01a8e795ffa77e0220de75c37f3fde83ec8e411e1fad8932977a13d49e8d0", // v0.18.1
+        arm64: "82e2311147ea22346d62472c8c897b5fbb9cdbb4d6fe3bcd97298f1637d56935", // v0.18.1
     },
     bravo: {
-        amd64: "59ea6f0a488514b2d3feaf5b98fb445af9d2875f32acf5878d84c72e835a3425", // v1.9.1
-        arm64: "0b1544370b89adee80f71cc0e9bed6dcc46fe3aa410338f9a305b892a194ebb8", // v1.9.1
+        amd64: "1ddf2b2846b3c6c4b6b9d3ed5a09bc75f52124aef478c5038e41c70896e2e3d3", // v1.9.6
+        arm64: "5f9e057feb82f906ed05d522bc03429b52f60a5b3067157631a1561cd42ad7ad", // v1.9.6
     },
-    darwin: "2990f0390d2760fa6262a3830060b6db1233f16a1410ffe1ed2bf13dfda80c38", // v0.0.6
+    darwin: "0e0964799818e8a63cf785bb00d70c3b1eeb9d0d0bfbcace364be7a469ee13aa", // v0.0.9
     windows: {
-        amd64: "5e3604d08aba65d7bdd1d0684826d5894ffb0c6f56b914c6ecb35c3271e04483", // v1.0.7
+        amd64: "1fada923697ec6bcfd64ac29f0751fe92861d269de073af4aa79b5bf6e2b4071", // v1.0.10
     },
 };
 // verifyChecksum returns true if checksum is valid
@@ -85663,14 +85756,10 @@ function installAgent(isTLS, configStr) {
             encoding: "utf8",
         });
         if (isTLS) {
-            downloadPath = yield tool_cache.downloadTool(`https://github.com/step-security/agent-ebpf/releases/download/v1.9.1/harden-runner_1.9.1_linux_${variant}.tar.gz`, undefined, auth);
+            downloadPath = yield tool_cache.downloadTool(`https://github.com/step-security/agent-ebpf/releases/download/v1.9.6/harden-runner_1.9.6_linux_${variant}.tar.gz`, undefined, auth);
         }
         else {
-            if (variant === "arm64") {
-                console.log(ARM64_RUNNER_MESSAGE);
-                return false;
-            }
-            downloadPath = yield tool_cache.downloadTool("https://github.com/step-security/agent/releases/download/v0.16.3/agent_0.16.3_linux_amd64.tar.gz", undefined, auth);
+            downloadPath = yield tool_cache.downloadTool(`https://github.com/step-security/agent/releases/download/v0.18.1/agent_0.18.1_linux_${variant}.tar.gz`, undefined, auth);
         }
         if (!verifyChecksum(downloadPath, isTLS, variant, "linux")) {
             return false;
@@ -85698,7 +85787,7 @@ function installAgentBravo(configStr_1) {
         const token = lib_core.getInput("token", { required: true });
         const auth = `token ${token}`;
         const variant = process.arch === "x64" ? "amd64" : "arm64";
-        const downloadPath = yield tool_cache.downloadTool(`https://github.com/step-security/agent-ebpf/releases/download/v1.9.1/harden-runner-bravo_1.9.1_linux_${variant}.tar.gz`, undefined, auth);
+        const downloadPath = yield tool_cache.downloadTool(`https://github.com/step-security/agent-ebpf/releases/download/v1.9.6/harden-runner-bravo_1.9.6_linux_${variant}.tar.gz`, undefined, auth);
         if (!verifyChecksum(downloadPath, true, variant, "linux", "bravo")) {
             return false;
         }
@@ -85755,7 +85844,7 @@ function installMacosAgent(configStr) {
             external_fs_.writeFileSync("/opt/step-security/agent.json", configStr);
             lib_core.info("✓ Successfully created agent.json at /opt/step-security/agent.json");
             // Download installer package
-            const downloadUrl = "https://github.com/step-security/agent-releases/releases/download/v0.0.6-mac/macos-installer-0.0.6.tar.gz";
+            const downloadUrl = "https://github.com/step-security/agent-releases/releases/download/v0.0.9-mac/macos-installer-0.0.9.tar.gz";
             lib_core.info(`Downloading macOS installer.. : ${downloadUrl}`);
             const downloadPath = yield tool_cache.downloadTool(downloadUrl, undefined, auth);
             lib_core.info(`✓ Successfully downloaded installer to: ${downloadPath}`);
@@ -85820,7 +85909,7 @@ function installWindowsAgent(configStr) {
             encoding: "utf8",
         });
         const agentExePath = external_path_.join(agentDir, "agent.exe");
-        const downloadPath = yield tool_cache.downloadTool(`https://github.com/step-security/agent-releases/releases/download/v1.0.7-win/harden-runner-agent-windows_1.0.7_windows_amd64.tar.gz`, undefined, auth);
+        const downloadPath = yield tool_cache.downloadTool(`https://github.com/step-security/agent-releases/releases/download/v1.0.10-win/harden-runner-agent-windows_1.0.10_windows_amd64.tar.gz`, undefined, auth);
         // validate the checksum
         if (!verifyChecksum(downloadPath, false, variant, process.platform)) {
             return false;
@@ -85861,25 +85950,615 @@ function installWindowsAgent(configStr) {
 }
 
 ;// CONCATENATED MODULE: ./src/bravo-config.ts
-function buildBravoConfig(confg) {
-    return {
-        repo: confg.repo,
-        run_id: confg.run_id,
-        correlation_id: confg.correlation_id,
-        working_directory: confg.working_directory,
-        api_url: confg.api_url,
-        telemetry_url: confg.telemetry_url,
-        one_time_key: confg.one_time_key,
-        allowed_endpoints: confg.allowed_endpoints,
-        denied_endpoints: confg.denied_endpoints,
-        egress_policy: confg.egress_policy,
-        disable_telemetry: confg.disable_telemetry,
-        disable_sudo: confg.disable_sudo,
-        disable_sudo_and_containers: confg.disable_sudo_and_containers,
-        disable_file_monitoring: confg.disable_file_monitoring,
-        private: confg.private,
-        is_github_hosted: true,
+// ghesSelfHosted runs the agent in GHES self-hosted mode: with no monitor call
+// there is no one-time key, so the agent registers its own runtime environment
+// and uploads raw events through the customer-scoped self-hosted VM path.
+function buildBravoConfig(confg, ghesSelfHosted = false) {
+    return Object.assign({ repo: confg.repo, run_id: confg.run_id, correlation_id: confg.correlation_id, working_directory: confg.working_directory, api_url: confg.api_url, telemetry_url: confg.telemetry_url, one_time_key: confg.one_time_key, allowed_endpoints: confg.allowed_endpoints, denied_endpoints: confg.denied_endpoints, egress_policy: confg.egress_policy, disable_telemetry: confg.disable_telemetry, disable_sudo: confg.disable_sudo, disable_sudo_and_containers: confg.disable_sudo_and_containers, disable_file_monitoring: confg.disable_file_monitoring, private: confg.private, is_github_hosted: !ghesSelfHosted }, (ghesSelfHosted && {
+        customer: confg.customer,
+        server_name: confg.server_name,
+        is_ghes: true,
+        api_key: confg.api_key,
+    }));
+}
+
+;// CONCATENATED MODULE: ./src/npmrc.ts
+// npm user config rules for secure-registry, as plain string functions with
+// no I/O.
+const DEFAULT_REGISTRY_HOSTS = ["registry.npmjs.org", "registry.yarnpkg.com"];
+// Looks up an npm config environment variable case-insensitively, the way npm
+// reads npm_config_* variables. Empty values are treated as unset.
+function findEnv(env, name) {
+    const wanted = name.toLowerCase();
+    for (const [key, value] of Object.entries(env)) {
+        if (key.toLowerCase() === wanted && value) {
+            return { key, value };
+        }
+    }
+    return undefined;
+}
+function parseLine(line) {
+    const trimmed = line.trim();
+    if (trimmed === "" || trimmed.startsWith(";") || trimmed.startsWith("#")) {
+        return undefined;
+    }
+    const eq = trimmed.indexOf("=");
+    if (eq === -1) {
+        return undefined;
+    }
+    let value = trimmed.slice(eq + 1).trim();
+    if (value.length >= 2 &&
+        (value[0] === '"' || value[0] === "'") &&
+        value[value.length - 1] === value[0]) {
+        value = value.slice(1, -1);
+    }
+    return { key: trimmed.slice(0, eq).trim(), value };
+}
+// Returns the unscoped registry= value npm would use from this file (the last
+// one wins), or undefined when the file does not set one.
+function unscopedRegistry(content) {
+    let registry;
+    for (const line of content.split(/\r?\n/)) {
+        const entry = parseLine(line);
+        if ((entry === null || entry === void 0 ? void 0 : entry.key) === "registry") {
+            registry = entry.value;
+        }
+    }
+    return registry;
+}
+// True only for the public npm registry and its yarn alias. Anything else,
+// including a ${VAR} reference we cannot resolve, is a registry the user
+// chose on purpose.
+function isDefaultRegistry(value) {
+    if (value.includes("${")) {
+        return false;
+    }
+    try {
+        return DEFAULT_REGISTRY_HOSTS.includes(new URL(value).hostname);
+    }
+    catch (_a) {
+        return false;
+    }
+}
+// Describes a registry value for a log line without echoing credentials that
+// may be embedded in the URL.
+function describeRegistry(value) {
+    try {
+        return new URL(value).host;
+    }
+    catch (_a) {
+        return value.includes("${") ? value : "a value that is not a URL";
+    }
+}
+// Builds the job's npm user config: the source lines verbatim (${VAR}
+// references are left for npm to expand), minus unscoped registry= lines and
+// any existing settings for the secure-registry host, followed by our
+// registry, its host-scoped token and a host-scoped always-auth.
+function mergeNpmrc(source, opts) {
+    const eol = source.includes("\r\n") ? "\r\n" : "\n";
+    const registry = new URL(opts.registryUrl);
+    if (!registry.pathname.endsWith("/")) {
+        registry.pathname += "/";
+    }
+    const hostPrefix = `//${registry.host}/`;
+    const kept = source.split(/\r?\n/).filter((line) => {
+        const entry = parseLine(line);
+        return (entry === undefined ||
+            (entry.key !== "registry" && !entry.key.startsWith(hostPrefix)));
+    });
+    while (kept.length > 0 && kept[kept.length - 1].trim() === "") {
+        kept.pop();
+    }
+    kept.push(`registry=${registry.href}`);
+    kept.push(`//${registry.host}${registry.pathname}:_authToken=${opts.token}`);
+    // yarn 1 sends the token for unscoped packages only when always-auth is
+    // set, and gets 401 without it. npm and pnpm ignore the key (npm 11 prints
+    // an "Unknown user config" warning). Scoped to our host, so it beats a
+    // global always-auth=false (setup-node writes one) and no other registry
+    // gets credentials.
+    kept.push(`//${registry.host}${registry.pathname}:always-auth=true`);
+    if (opts.omitLockfileResolved) {
+        kept.push("omit-lockfile-registry-resolved=true");
+    }
+    return kept.join(eol) + eol;
+}
+
+;// CONCATENATED MODULE: ./src/secure-registry.ts
+var secure_registry_awaiter = (undefined && undefined.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
+
+
+
+
+
+
+
+
+
+
+// Session creation can take longer than the other API calls.
+const SESSION_TIMEOUT_MS = 10000;
+const SKIP_SUFFIX = "npm stays on the default registry.";
+// Why the session gave npm no registry. The resolved config leaves out every
+// ecosystem not listed in `ecosystems`, and keeps a covered one with mode off.
+function npmNotConfiguredReason(session) {
+    var _a;
+    if ((_a = session.config) === null || _a === void 0 ? void 0 : _a.npm) {
+        return "npm is off";
+    }
+    return "npm is not listed in ecosystems";
+}
+// Returns the raw input to send to the session API, or undefined when the
+// feature is off. The action applies no defaults of its own.
+function secureRegistryInput(raw) {
+    const value = raw.trim();
+    if (value === "" || value.toLowerCase() === "false") {
+        return undefined;
+    }
+    return value;
+}
+// GitHub gives fork pull_request runs no OIDC token even with id-token: write.
+function missingTokenReason(eventName, payload) {
+    var _a, _b, _c, _d;
+    if (eventName === "pull_request") {
+        const head = (_c = (_b = (_a = payload === null || payload === void 0 ? void 0 : payload.pull_request) === null || _a === void 0 ? void 0 : _a.head) === null || _b === void 0 ? void 0 : _b.repo) === null || _c === void 0 ? void 0 : _c.full_name;
+        const base = (_d = payload === null || payload === void 0 ? void 0 : payload.repository) === null || _d === void 0 ? void 0 : _d.full_name;
+        if (!head || head !== base) {
+            return "fork pull request, no OIDC token available";
+        }
+    }
+    return "no id-token: write permission";
+}
+// Mirrors the session API's checks for declared claims, so a request that
+// would only get a 400 is not sent.
+const MAX_CLAIM_LENGTH = 512;
+const NUMERIC = /^[0-9]+$/;
+const GITHUB_NAME = /^[A-Za-z0-9._-]+$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const REQUIRED_CLAIMS = [
+    "repository",
+    "repository_id",
+    "repository_owner",
+    "repository_owner_id",
+    "run_id",
+    "run_attempt",
+    "check_run_id",
+    "repository_visibility",
+    "runner_environment",
+];
+const NUMERIC_CLAIMS = new Set([
+    "repository_id",
+    "repository_owner_id",
+    "run_id",
+    "run_attempt",
+    "check_run_id",
+    "actor_id",
+]);
+function repositoryVisibility(payload) {
+    const repository = payload === null || payload === void 0 ? void 0 : payload.repository;
+    if (repository === null || repository === void 0 ? void 0 : repository.visibility) {
+        return repository.visibility;
+    }
+    if (typeof (repository === null || repository === void 0 ? void 0 : repository.private) === "boolean") {
+        return repository.private ? "private" : "public";
+    }
+    return undefined;
+}
+// Builds the job identity from the runner environment. checkRunId comes from
+// the action's check-run-id input (${{ job.check_run_id }}): no environment
+// variable carries it.
+function buildDeclaredClaims(env, payload, checkRunId) {
+    const candidates = {
+        repository: env.GITHUB_REPOSITORY,
+        repository_id: env.GITHUB_REPOSITORY_ID,
+        repository_owner: env.GITHUB_REPOSITORY_OWNER,
+        repository_owner_id: env.GITHUB_REPOSITORY_OWNER_ID,
+        run_id: env.GITHUB_RUN_ID,
+        run_attempt: env.GITHUB_RUN_ATTEMPT,
+        check_run_id: checkRunId,
+        repository_visibility: repositoryVisibility(payload),
+        runner_environment: env.RUNNER_ENVIRONMENT,
+        actor: env.GITHUB_ACTOR,
+        actor_id: env.GITHUB_ACTOR_ID,
+        event_name: env.GITHUB_EVENT_NAME,
+        ref: env.GITHUB_REF,
+        head_ref: env.GITHUB_HEAD_REF,
+        sha: env.GITHUB_SHA,
+        workflow_ref: env.GITHUB_WORKFLOW_REF,
     };
+    const claims = {};
+    for (const [name, raw] of Object.entries(candidates)) {
+        const value = (raw !== null && raw !== void 0 ? raw : "").trim();
+        const required = REQUIRED_CLAIMS.includes(name);
+        const valid = value !== "" &&
+            value.length <= MAX_CLAIM_LENGTH &&
+            (!NUMERIC_CLAIMS.has(name) || NUMERIC.test(value));
+        if (valid) {
+            claims[name] = value;
+        }
+        else if (required) {
+            return { ok: false, reason: value === "" ? `${name} is missing` : `${name} is malformed` };
+        }
+        // An optional claim that is empty or malformed is left out.
+    }
+    const [owner, repo, ...rest] = claims.repository.split("/");
+    if (rest.length > 0 || !GITHUB_NAME.test(owner !== null && owner !== void 0 ? owner : "") || !GITHUB_NAME.test(repo !== null && repo !== void 0 ? repo : "")) {
+        return { ok: false, reason: "repository is malformed" };
+    }
+    if (owner.toLowerCase() !== claims.repository_owner.toLowerCase()) {
+        return { ok: false, reason: "repository_owner does not match repository" };
+    }
+    return { ok: true, claims };
+}
+// Whether the pre step reaches the /monitor call on its main path. Must match
+// the early returns in setup.ts that come before /monitor: ARC, self-hosted
+// (including third-party providers), a custom VM image with Harden-Runner
+// baked in, and an agent that is already installed. When it does, the
+// session is created after /monitor so it can carry the one-time key.
+function sessionWaitsForMonitor(runner) {
+    return !runner.arc && runner.githubHosted && !runner.customVMImage && !runner.agentInstalled;
+}
+function npmGlobalConfigPath(env) {
+    const fromEnv = findEnv(env, "npm_config_globalconfig");
+    if (fromEnv) {
+        return fromEnv.value;
+    }
+    try {
+        const out = external_child_process_.execSync("npm config get globalconfig", {
+            encoding: "utf8",
+            timeout: 5000,
+            stdio: ["ignore", "pipe", "ignore"],
+        });
+        return out.trim() || undefined;
+    }
+    catch (e) {
+        lib_core.debug(`secure-registry: unable to locate the global npm config: ${e}`);
+        return undefined;
+    }
+}
+// Decides, before any token is minted, whether npm can be switched without
+// overriding a registry the user configured on purpose.
+// npm expands a leading ~ in config paths; fs does not.
+function resolveConfigPath(value, homeDir) {
+    if (value === "~")
+        return homeDir;
+    if (value.startsWith("~/") || value.startsWith("~\\"))
+        return external_path_.join(homeDir, value.slice(2));
+    return external_path_.resolve(value);
+}
+function npmPreflight(env, homeDir, globalConfigPath = npmGlobalConfigPath) {
+    const envRegistry = findEnv(env, "npm_config_registry");
+    if (envRegistry) {
+        return {
+            ok: false,
+            reason: `${envRegistry.key} is set (${describeRegistry(envRegistry.value)})`,
+        };
+    }
+    const userConfig = findEnv(env, "npm_config_userconfig");
+    const sourcePath = userConfig ? resolveConfigPath(userConfig.value, homeDir) : external_path_.join(homeDir, ".npmrc");
+    const content = external_fs_.existsSync(sourcePath)
+        ? external_fs_.readFileSync(sourcePath, "utf8")
+        : "";
+    const userRegistry = unscopedRegistry(content);
+    if (userRegistry !== undefined && !isDefaultRegistry(userRegistry)) {
+        return {
+            ok: false,
+            reason: `${sourcePath} sets registry to ${describeRegistry(userRegistry)}`,
+        };
+    }
+    // The user config outranks the global one, so a registry set there
+    // decides what npm uses.
+    const globalPath = userRegistry === undefined ? globalConfigPath(env) : undefined;
+    if (globalPath) {
+        try {
+            if (external_fs_.existsSync(globalPath)) {
+                const globalRegistry = unscopedRegistry(external_fs_.readFileSync(globalPath, "utf8"));
+                if (globalRegistry !== undefined && !isDefaultRegistry(globalRegistry)) {
+                    return {
+                        ok: false,
+                        reason: `the global npm config ${globalPath} sets registry to ${describeRegistry(globalRegistry)}`,
+                    };
+                }
+            }
+        }
+        catch (e) {
+            lib_core.debug(`secure-registry: unable to read ${globalPath}: ${e}`);
+        }
+    }
+    return {
+        ok: true,
+        source: { path: sourcePath, content, envKey: userConfig === null || userConfig === void 0 ? void 0 : userConfig.key },
+    };
+}
+function errorCode(body) {
+    return body === null || body === void 0 ? void 0 : body.code;
+}
+function postSession(request) {
+    return secure_registry_awaiter(this, void 0, void 0, function* () {
+        var _a;
+        const resp = yield fetch(`${configs_STEPSECURITY_API_URL}/secure-registry/sessions`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(request),
+            signal: AbortSignal.timeout(SESSION_TIMEOUT_MS),
+        });
+        let body;
+        try {
+            body = yield resp.json();
+        }
+        catch (_b) {
+            body = undefined;
+        }
+        return {
+            status: resp.status,
+            body,
+            retryAfter: (_a = resp.headers.get("retry-after")) !== null && _a !== void 0 ? _a : undefined,
+        };
+    });
+}
+// The request body. The correlation ID is sent only when it is a UUID, and
+// the key only next to it.
+function sessionBody(config, auth, job) {
+    const body = { config };
+    const correlationId = job.correlationId && UUID.test(job.correlationId) ? job.correlationId : undefined;
+    if (correlationId) {
+        body.correlation_id = correlationId;
+    }
+    if (auth.kind === "oidc") {
+        body.oidc_token = auth.idToken;
+    }
+    else {
+        body.claims = auth.claims;
+        if (correlationId && job.oneTimeKey) {
+            body.one_time_key = job.oneTimeKey;
+        }
+    }
+    return body;
+}
+// The OIDC token lives 300s, so it is requested right before the call. An
+// expired token is retried once with a fresh one; nothing else is retried.
+function createSession(config_1, auth_1) {
+    return secure_registry_awaiter(this, arguments, void 0, function* (config, auth, job = {}) {
+        let result = yield postSession(sessionBody(config, auth, job));
+        if (auth.kind === "oidc" && result.status === 401 && errorCode(result.body) === "oidc_expired") {
+            lib_core.info("secure-registry: OIDC token expired before the session was created, retrying with a new token");
+            const retry = Object.assign(Object.assign({}, auth), { idToken: yield auth.refreshIDToken() });
+            result = yield postSession(sessionBody(config, retry, job));
+        }
+        return result;
+    });
+}
+// Expected configuration states are notices; service problems are warnings.
+// Neither fails the job.
+function describeSessionFailure(result) {
+    var _a;
+    const err = ((_a = result.body) !== null && _a !== void 0 ? _a : {});
+    switch (err.code) {
+        case "not_eligible":
+            if (err.reason === "visibility") {
+                return { level: "notice", message: "the community edition is available for public repositories only" };
+            }
+            if (err.reason === "runner") {
+                return { level: "notice", message: "the community edition is available on GitHub-hosted runners only" };
+            }
+            return { level: "notice", message: `this run is not eligible (${err.reason || "no reason given"})` };
+        case "enterprise_not_supported":
+            return { level: "notice", message: "not yet available for organizations with a StepSecurity subscription" };
+        case "id_token_required":
+            return {
+                level: "notice",
+                message: 'organizations with a StepSecurity subscription need a verified job identity, add "permissions: id-token: write" to this job',
+            };
+        case "rate_limited":
+            return {
+                level: "warning",
+                message: `session rate limit reached${result.retryAfter ? `, retry after ${result.retryAfter}s` : ""}`,
+            };
+        case "oidc_expired":
+            return { level: "warning", message: "the OIDC token expired again before a session could be created" };
+        case "oidc_replayed":
+        case "oidc_invalid":
+            return { level: "warning", message: `the session API rejected the OIDC token (${err.code})` };
+        case "unavailable":
+            return { level: "warning", message: "the session API is unavailable" };
+        default:
+            return {
+                level: "warning",
+                message: `session request failed with HTTP ${result.status}${err.code ? ` (${err.code}: ${err.error})` : ""}`,
+            };
+    }
+}
+function skipNotice(reason) {
+    lib_core.notice(`secure-registry: ${reason}. ${SKIP_SUFFIX}`);
+}
+function skipWarning(reason) {
+    lib_core.warning(`secure-registry: ${reason}. ${SKIP_SUFFIX}`);
+}
+function saveState(name, value) {
+    external_fs_.appendFileSync(process.env.GITHUB_STATE, `${name}=${value}${external_os_.EOL}`, {
+        encoding: "utf8",
+    });
+}
+// Never logs the token: it is masked before this runs and is not part of
+// any field printed here.
+function printSession(session) {
+    var _a, _b, _c;
+    lib_core.startGroup("secure-registry session");
+    lib_core.info(`edition: ${session.edition}`);
+    if (session.binding) {
+        lib_core.info(`binding: ${session.binding}`);
+    }
+    if (session.expires_at) {
+        lib_core.info(`expires at: ${new Date(session.expires_at * 1000).toISOString()}`);
+    }
+    lib_core.info(`registries: ${JSON.stringify((_a = session.registries) !== null && _a !== void 0 ? _a : {})}`);
+    lib_core.info(`resolved config:\n${JSON.stringify((_b = session.config) !== null && _b !== void 0 ? _b : {}, null, 2)}`);
+    lib_core.endGroup();
+    for (const notice of (_c = session.notices) !== null && _c !== void 0 ? _c : []) {
+        lib_core.notice(`secure-registry: ${notice.message}${notice.path ? ` (${notice.path})` : ""}`);
+    }
+}
+// Uses the job's OIDC token when there is one. Without it (no id-token: write,
+// or a fork pull_request run), sends the job identity as declared claims.
+function sessionAuth() {
+    return secure_registry_awaiter(this, void 0, void 0, function* () {
+        const getIDToken = () => lib_core.getIDToken(SECURE_REGISTRY_AUDIENCE);
+        let reason;
+        if (process.env.ACTIONS_ID_TOKEN_REQUEST_URL) {
+            try {
+                return { ok: true, auth: { kind: "oidc", idToken: yield getIDToken(), refreshIDToken: getIDToken } };
+            }
+            catch (e) {
+                reason = `the OIDC token could not be fetched (${e instanceof Error ? e.message : e})`;
+            }
+        }
+        else {
+            reason = missingTokenReason(github.context.eventName, github.context.payload);
+        }
+        const declared = buildDeclaredClaims(process.env, github.context.payload, lib_core.getInput("check-run-id"));
+        if (declared.ok === false) {
+            return {
+                ok: false,
+                reason: `${reason}, and the job identity is incomplete (${declared.reason})`,
+            };
+        }
+        lib_core.debug(`secure-registry: ${reason}, using declared claims; add "permissions: id-token: write" for verified attribution`);
+        return { ok: true, auth: { kind: "declared", claims: declared.claims } };
+    });
+}
+function configureNpm(config, job) {
+    return secure_registry_awaiter(this, void 0, void 0, function* () {
+        var _a, _b, _c, _d, _e, _f;
+        if (isGHES()) {
+            skipNotice("not supported on GitHub Enterprise Server yet");
+            return {};
+        }
+        const runnerTemp = process.env.RUNNER_TEMP;
+        if (!runnerTemp) {
+            skipNotice("RUNNER_TEMP is not set");
+            return {};
+        }
+        const preflight = npmPreflight(process.env, external_os_.homedir());
+        if (preflight.ok === false) {
+            skipNotice(preflight.reason);
+            return {};
+        }
+        const auth = yield sessionAuth();
+        if (auth.ok === false) {
+            skipNotice(auth.reason);
+            return {};
+        }
+        const result = yield createSession(config, auth.auth, job);
+        if (result.status !== 200 && result.status !== 201) {
+            const failure = describeSessionFailure(result);
+            if (failure.level === "notice") {
+                skipNotice(failure.message);
+            }
+            else {
+                skipWarning(failure.message);
+            }
+            return {};
+        }
+        const session = ((_a = result.body) !== null && _a !== void 0 ? _a : {});
+        if (session.token) {
+            lib_core.setSecret(session.token);
+        }
+        printSession(session);
+        if (!session.token) {
+            if (result.status === 201) {
+                skipWarning("the session API returned no token");
+            }
+            else {
+                lib_core.info(`secure-registry: ${npmNotConfiguredReason(session)}, nothing to configure`);
+            }
+            return {};
+        }
+        // Saved before anything else can fail, so the post step can always revoke.
+        saveState("srToken", session.token);
+        if (session.binding === "none") {
+            lib_core.notice('secure-registry: this job is not linked to run insights, so the packages it installs will not appear there. Add "permissions: id-token: write" to this job to link it.');
+        }
+        for (const ecosystem of Object.keys((_b = session.registries) !== null && _b !== void 0 ? _b : {})) {
+            if (ecosystem !== "npm") {
+                lib_core.info(`secure-registry: this version of Harden-Runner configures npm only, ignoring ${ecosystem}`);
+            }
+        }
+        const registryUrl = (_c = session.registries) === null || _c === void 0 ? void 0 : _c.npm;
+        if (!registryUrl) {
+            lib_core.info(`secure-registry: ${npmNotConfiguredReason(session)}, nothing to configure`);
+            return {};
+        }
+        let registry;
+        try {
+            registry = new URL(registryUrl);
+        }
+        catch (_g) {
+            skipWarning(`the session API returned an invalid npm registry URL`);
+            return {};
+        }
+        if (registry.protocol !== "https:") {
+            skipWarning(`the session API returned a non-https npm registry URL`);
+            return {};
+        }
+        const target = external_path_.join(runnerTemp, ".npmrc");
+        const content = mergeNpmrc(preflight.source.content, {
+            registryUrl,
+            token: session.token,
+            omitLockfileResolved: ((_e = (_d = session.config) === null || _d === void 0 ? void 0 : _d.npm) === null || _e === void 0 ? void 0 : _e.lockfile_resolved) === "omit",
+        });
+        // npm uses the file only once the environment points at it, so that is the
+        // last step. Any earlier failure removes the file and leaves npm as it was.
+        try {
+            external_fs_.writeFileSync(target, content, { encoding: "utf8", mode: 0o600 });
+            // mode only applies when the file is created.
+            external_fs_.chmodSync(target, 0o600);
+            saveState("srRegistryUrl", registryUrl);
+            saveState("srNpmrcPath", target);
+            lib_core.exportVariable((_f = preflight.source.envKey) !== null && _f !== void 0 ? _f : "NPM_CONFIG_USERCONFIG", target);
+        }
+        catch (e) {
+            external_fs_.rmSync(target, { force: true });
+            try {
+                // The post step reports only when a registry URL was saved.
+                saveState("srRegistryUrl", "");
+            }
+            catch (_h) {
+                // The state file is unwritable; the outer warning already covers it.
+            }
+            throw e;
+        }
+        if (preflight.source.content !== "") {
+            lib_core.info(`secure-registry: merged existing npm config from ${preflight.source.path}`);
+        }
+        lib_core.info(`secure-registry: npm installs now go through ${registry.origin}${registry.pathname}`);
+        return { registryEndpoint: `${registry.hostname}:${registry.port || "443"}` };
+    });
+}
+// Points npm at secure-registry for the rest of the job. Fails open: any
+// problem leaves npm on its default registry and never fails the job.
+// job carries the correlation ID and one-time key when /monitor has run;
+// the key is sent to the session API only and never logged or saved.
+function setupSecureRegistry() {
+    return secure_registry_awaiter(this, arguments, void 0, function* (job = {}) {
+        const config = secureRegistryInput(lib_core.getInput("secure-registry"));
+        if (config === undefined) {
+            return {};
+        }
+        try {
+            return yield configureNpm(config, job);
+        }
+        catch (e) {
+            skipWarning(`setup failed: ${e instanceof Error ? e.message : e}`);
+            return {};
+        }
+    });
 }
 
 ;// CONCATENATED MODULE: ./src/setup.ts
@@ -85903,6 +86582,8 @@ var __rest = (undefined && undefined.__rest) || function (s, e) {
         }
     return t;
 };
+
+
 
 
 
@@ -86020,10 +86701,14 @@ function resolveCacheHost() {
         }
         if (isGithubHosted() && isDocker()) {
             console.log(CONTAINER_MESSAGE);
+            // No agent here, but npm in the container still reads the user config
+            // written under RUNNER_TEMP, which is mounted into the container.
+            yield setupSecureRegistry();
             return;
         }
         if (isGithubHosted() && process.platform === "linux" && !process.env.USER) {
             console.log(UBUNTU_SLIM_MESSAGE);
+            yield setupSecureRegistry();
             return;
         }
         var correlation_id = v4();
@@ -86050,6 +86735,9 @@ function resolveCacheHost() {
             api_key: lib_core.getInput("api-key"),
             use_policy_store: lib_core.getBooleanInput("use-policy-store"),
             deploy_on_self_hosted_vm: lib_core.getBooleanInput("deploy-on-self-hosted-vm"),
+            customer: lib_core.getInput("customer"),
+            server_name: lib_core.getInput("server-name"),
+            is_ghes: isGHES(),
         };
         if (confg.api_key !== "") {
             lib_core.setSecret(confg.api_key);
@@ -86063,10 +86751,11 @@ function resolveCacheHost() {
             }
             else {
                 try {
+                    const policyOwner = getPolicyOwner(github.context.repo.owner, confg);
                     const repoName = (process.env["GITHUB_REPOSITORY"] || "").split("/")[1] || "";
                     const workflowRef = process.env["GITHUB_WORKFLOW_REF"] || "";
                     const workflow = workflowRef.replace(/.*\.github\/workflows\//, "").replace(/@.*/, "");
-                    let result = yield fetchPolicyFromStore(github.context.repo.owner, repoName, confg.api_key, workflow, confg.run_id, confg.correlation_id);
+                    let result = yield fetchPolicyFromStore(policyOwner, repoName, confg.api_key, workflow, confg.run_id, confg.correlation_id);
                     if (result !== null) {
                         lib_core.info(`Policy found: ${result.policy_name || "unnamed"}`);
                         confg = mergeConfigs(confg, result);
@@ -86092,8 +86781,9 @@ function resolveCacheHost() {
         else if (policyName !== "") {
             console.log(`Fetching policy from API with name: ${policyName}`);
             try {
+                const policyOwner = getPolicyOwner(github.context.repo.owner, confg);
                 let idToken = yield lib_core.getIDToken();
-                let result = yield fetchPolicy(github.context.repo.owner, policyName, idToken);
+                let result = yield fetchPolicy(policyOwner, policyName, idToken);
                 confg = mergeConfigs(confg, result);
             }
             catch (err) {
@@ -86114,6 +86804,7 @@ function resolveCacheHost() {
                 }
             }
         }
+        confg.allowed_endpoints = includeGHESServerEndpoint(confg.allowed_endpoints, confg.is_ghes, process.env.GITHUB_SERVER_URL || "");
         external_fs_.appendFileSync(process.env.GITHUB_STATE, `disableSudo=${confg.disable_sudo}${external_os_.EOL}`, {
             encoding: "utf8",
         });
@@ -86145,6 +86836,27 @@ function resolveCacheHost() {
         }
         if (confg.disable_telemetry !== true && confg.disable_telemetry !== false) {
             lib_core.setFailed("disable-telemetry must be a boolean value");
+        }
+        const allowSecureRegistry = (secureRegistry) => {
+            if (secureRegistry.registryEndpoint &&
+                confg.egress_policy === "block" &&
+                !isDenyListMode) {
+                lib_core.info(`Adding secure-registry endpoint: ${secureRegistry.registryEndpoint} to allowed-endpoints`);
+                confg.allowed_endpoints += ` ${secureRegistry.registryEndpoint}`;
+            }
+        };
+        // On the main hosted path the session is created after /monitor, so a
+        // job without an OIDC token can be linked to its one-time key. Every
+        // other path returns before /monitor and still hands allowed-endpoints
+        // to an agent, so it sets up here.
+        const secureRegistryAfterMonitor = sessionWaitsForMonitor({
+            arc: isARCRunner(),
+            githubHosted: isGithubHosted(),
+            customVMImage: process.env.STEP_SECURITY_HARDEN_RUNNER === "true",
+            agentInstalled: isAgentInstalled(process.platform),
+        });
+        if (!secureRegistryAfterMonitor) {
+            allowSecureRegistry(yield setupSecureRegistry());
         }
         if (isValidEvent() &&
             confg.egress_policy === "block" &&
@@ -86181,8 +86893,19 @@ function resolveCacheHost() {
                 }
                 lib_core.info(`Detected ${providerLabel} runner environment. Installing agent-bravo.`);
                 confg.correlation_id = runnerName || confg.correlation_id;
-                yield callMonitorEndpoint(api_url, confg);
-                const bravoConfigStr = JSON.stringify(buildBravoConfig(confg));
+                const ghesSelfHosted = confg.is_ghes && thirdPartyProvider === "codebuild";
+                if (ghesSelfHosted) {
+                    if (!getGHESInputs(confg)) {
+                        return;
+                    }
+                    external_fs_.appendFileSync(process.env.GITHUB_STATE, `correlation_id=${confg.correlation_id}${external_os_.EOL}`, { encoding: "utf8" });
+                    console.log(`[StepSecurity] Generated job correlationId for self-hosted agent: ${confg.correlation_id}`);
+                    confg.repo = getGHESRepo(confg);
+                }
+                else {
+                    yield callMonitorEndpoint(api_url, confg);
+                }
+                const bravoConfigStr = JSON.stringify(buildBravoConfig(confg, ghesSelfHosted));
                 switch (process.platform) {
                     case "darwin": {
                         const installed = yield installMacosAgent(bravoConfigStr);
@@ -86248,12 +86971,9 @@ function resolveCacheHost() {
                 job: process.env["GITHUB_JOB"],
             };
             const url = `${api_url}/github/${process.env["GITHUB_REPOSITORY"]}/actions/runs/${process.env["GITHUB_RUN_ID"]}/monitor`;
-            const resp = yield fetch(url, {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify(monitorRequestData),
-                signal: AbortSignal.timeout(3000),
-            });
+            const resp = yield postMonitor(url, monitorRequestData, api_url);
+            if (!resp)
+                throw new Error("no response from monitor endpoint after 3 attempts");
             statusCode = resp.status;
             const responseData = resp.ok
                 ? (yield resp.json())
@@ -86277,11 +86997,24 @@ function resolveCacheHost() {
             encoding: "utf8",
         });
         console.log(`Step Security Job Correlation ID: ${correlation_id}`);
+        // After /monitor, so the session can carry the one-time key, and before
+        // the agent config is built, so the registry host is in allowed-endpoints.
+        if (secureRegistryAfterMonitor) {
+            allowSecureRegistry(yield setupSecureRegistry({
+                correlationId: correlation_id,
+                oneTimeKey: confg.one_time_key,
+            }));
+        }
         if (String(statusCode) === STATUS_HARDEN_RUNNER_UNAVAILABLE) {
             console.log(HARDEN_RUNNER_UNAVAILABLE_MESSAGE);
             return;
         }
         const { api_key, use_policy_store } = confg, agentConfig = __rest(confg, ["api_key", "use_policy_store"]);
+        if (!confg.is_ghes) {
+            delete agentConfig.customer;
+            delete agentConfig.server_name;
+            delete agentConfig.is_ghes;
+        }
         const configStr = JSON.stringify(agentConfig);
         // platform specific
         let statusFile = "";
@@ -86357,12 +87090,9 @@ function callMonitorEndpoint(api_url, confg) {
                 job: process.env["GITHUB_JOB"],
             };
             const url = `${api_url}/github/${process.env["GITHUB_REPOSITORY"]}/actions/runs/${process.env["GITHUB_RUN_ID"]}/monitor`;
-            const resp = yield fetch(url, {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify(monitorRequestData),
-                signal: AbortSignal.timeout(3000),
-            });
+            const resp = yield postMonitor(url, monitorRequestData, api_url);
+            if (!resp)
+                throw new Error("no response from monitor endpoint after 3 attempts");
             statusCode = resp.status;
             if (resp.ok) {
                 const result = (yield resp.json());
@@ -86383,6 +87113,9 @@ function installAgentForSelfHosted(owner, confg) {
     return setup_awaiter(this, void 0, void 0, function* () {
         try {
             console.log("Installing Harden Runner agent for self-hosted runner");
+            if (confg.is_ghes && !getGHESInputs(confg)) {
+                return;
+            }
             let isTLS = yield isTLSEnabled(owner);
             if (!isTLS) {
                 console.log("TLS is not enabled for this organization. Agent installation skipped for self-hosted runner.");
@@ -86392,6 +87125,7 @@ function installAgentForSelfHosted(owner, confg) {
                 customer: owner,
                 working_directory: confg.working_directory,
                 api_url: confg.api_url,
+                telemetry_url: confg.telemetry_url,
                 api_key: v4(),
                 allowed_endpoints: confg.allowed_endpoints,
                 denied_endpoints: confg.denied_endpoints,
@@ -86402,6 +87136,16 @@ function installAgentForSelfHosted(owner, confg) {
                 disable_file_monitoring: confg.disable_file_monitoring,
                 is_github_hosted: false,
             };
+            if (confg.is_ghes) {
+                selfHostedConfig["customer"] = confg.customer;
+                selfHostedConfig["server_name"] = confg.server_name;
+                selfHostedConfig["api_key"] = confg.api_key;
+                selfHostedConfig["is_ghes"] = confg.is_ghes;
+                selfHostedConfig["correlation_id"] = confg.correlation_id;
+                selfHostedConfig["repo"] = getGHESRepo(confg);
+                selfHostedConfig["run_id"] = confg.run_id;
+                console.log(`[StepSecurity] Generated job correlationId for self-hosted agent: ${confg.correlation_id}`);
+            }
             const selfHostedConfigStr = JSON.stringify(selfHostedConfig);
             external_child_process_.execSync("sudo mkdir -p /home/agent");
             chownForFolder(getRunnerUser(), "/home/agent");
@@ -86461,6 +87205,22 @@ function installAgentForBravo(owner, bravoConfigStr, provider) {
             console.log(`Failed to install bravo agent: ${error.message}`);
         }
     });
+}
+function getPolicyOwner(owner, confg) {
+    if (!confg.is_ghes) {
+        return owner;
+    }
+    const inputs = getGHESInputs(confg);
+    if (!inputs) {
+        throw new Error("GHES policy owner requires customer and server-name inputs.");
+    }
+    return `${inputs.customer}::${inputs.server_name}::${owner}`;
+}
+// agent and armour derive the api owner from repo, so in GHES it carries the
+// customer::server_name::org owner
+function getGHESRepo(confg) {
+    const [owner, repoName] = confg.repo.split("/");
+    return `${getPolicyOwner(owner, confg)}/${repoName}`;
 }
 
 })();

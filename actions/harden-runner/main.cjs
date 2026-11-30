@@ -8,10 +8,10 @@ function main({ env = process.env, run = runHardenRunner } = {}) {
   // its main entrypoint would fail the job for the same reason.
   if (env.STATE_start_failed === "true") return;
   if (env.STATE_inline_policy === "true") {
-    run("main", null);
+    run("main", null, { env });
     return;
   }
-  run("main", required("STATE_token", env));
+  run("main", required("STATE_token", env), { env });
 }
 
 if (require.main === module) {
