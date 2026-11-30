@@ -34,14 +34,17 @@ esac
 install_dir=$(mktemp -d "${RUNNER_TEMP:?}/foundry-gh.XXXXXX")
 asset="gh_${version}_linux_${arch}.tar.gz"
 archive="$install_dir/$asset"
-bash "$(dirname "${BASH_SOURCE[0]}")/../_shared/download-github-release.sh" "https://github.com/cli/cli/releases/download/v${version}/${asset}" "$archive" --connect-timeout 10 --retry 3 --retry-all-errors --max-time 120
+bash "$(dirname "${BASH_SOURCE[0]}")/../_shared/download-github-release.sh" \
+  "https://github.com/cli/cli/releases/download/v${version}/${asset}" "$archive" \
+  --connect-timeout 10 --retry 3 --retry-all-errors --max-time 120
 echo "$sha256  $archive" | sha256sum --check --strict
 tar -xzf "$archive" -C "$install_dir" --strip-components=1 "gh_${version}_linux_${arch}/bin/gh"
 
 # The digest establishes the bootstrap trust; also verify the publisher's
 # provenance before exposing the CLI to subsequent steps.
+# GitHub CLI 2.102.1 was built from this upstream patch branch.
 "$install_dir/bin/gh" attestation verify "$archive" --repo cli/cli \
   --signer-workflow cli/cli/.github/workflows/deployment.yml \
-  --source-ref refs/heads/trunk
+  --source-ref refs/heads/bagtoad/go-1-27-3-patch-on-v2-102-0
 "$install_dir/bin/gh" --version
 echo "$install_dir/bin" >> "${GITHUB_PATH:?}"

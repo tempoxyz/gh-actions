@@ -60,7 +60,8 @@ test("bounds connection waits and retries every Aegis outbound command", () => {
     path.join(__dirname, "..", "setup-foundry", "ensure-gh.sh"),
     "utf8",
   );
-  assert.match(bootstrap, /curl -fsSL --connect-timeout 10 --retry 3 --retry-all-errors --max-time 120 /);
+  assert.match(bootstrap, /download-github-release\.sh"/);
+  assert.match(bootstrap, /--connect-timeout 10 --retry 3 --retry-all-errors --max-time 120\b/);
   assert.match(manifest, /retry bash "\$GITHUB_ACTION_PATH\/\.\.\/setup-foundry\/ensure-gh\.sh"/);
   assert.match(manifest, /Acquire::http::Timeout=10/);
   assert.match(manifest, /Acquire::https::Timeout=10/);
