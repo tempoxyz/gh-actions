@@ -79,6 +79,50 @@ test('honors Retry-After before retrying a rate-limited release download', async
   assert.deepEqual(delays, [3_000]);
 });
 
+for (const finalStatus of [200, 618]) {
+  test(`HTTP 618 refreshes the tagged release URL at most twice (final status ${finalStatus})`, async t => {
+    const { download } = await import('./install.mjs');
+    const bytes = Buffer.from('trusted provenance');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'osv-download-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const name = 'multiple.intoto.jsonl';
+    const release = {
+      repository: 'google/osv-scanner',
+      version: 'v2.6.0',
+      assets: { [name]: createHash('sha256').update(bytes).digest('hex') },
+    };
+    const url = `https://github.com/${release.repository}/releases/download/${release.version}/${name}`;
+    const requests = [];
+    const delays = [];
+    const result = download(release, name, directory, {
+      fetch: async request => {
+        requests.push(request);
+        return requests.length === 3 && finalStatus === 200
+          ? { ok: true, arrayBuffer: async () => bytes }
+          : { ok: false, status: 618 };
+      },
+      sleep: async delay => delays.push(delay),
+    });
+
+    if (finalStatus === 200) {
+      assert.deepEqual(fs.readFileSync(await result), bytes);
+    } else {
+      await assert.rejects(result, /HTTP 618/);
+      assert.deepEqual(fs.readdirSync(directory), []);
+    }
+    assert.equal(requests.length, 3);
+    assert.equal(requests[0], url);
+    const refreshes = requests.slice(1).map(request => {
+      const retry = new URL(request);
+      assert.equal(retry.origin + retry.pathname, url);
+      assert.ok(retry.searchParams.get('release_retry'));
+      return retry.search;
+    });
+    assert.notEqual(refreshes[0], refreshes[1]);
+    assert.deepEqual(delays, [1_000, 2_000]);
+  });
+}
+
 test('does not retry permanent release download failures', async t => {
   const { download } = await import('./install.mjs');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'osv-download-'));

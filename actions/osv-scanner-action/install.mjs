@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -34,7 +34,7 @@ function retryAfterDelay(headers, now = Date.now()) {
 }
 
 function retryableStatus(status) {
-  return status === 409 || status === 429 || (status >= 500 && status <= 599);
+  return status === 409 || status === 429 || (status >= 500 && status <= 599) || status === 618;
 }
 
 export function retryDelay(response, attempt, now = Date.now()) {
@@ -57,13 +57,16 @@ export async function download(
     return path;
   }
   const url = `https://github.com/${release.repository}/releases/download/${release.version}/${name}`;
+  let requestUrl = url;
   let lastError;
   for (let attempt = 0; attempt < DOWNLOAD_ATTEMPTS; attempt++) {
     try {
-      const response = await request(url, { signal: AbortSignal.timeout(120_000) });
+      const response = await request(requestUrl, { signal: AbortSignal.timeout(120_000) });
       if (!response.ok) {
         lastError = new Error(`Download ${name}: HTTP ${response.status}`);
         if (!retryableStatus(response.status) || attempt === DOWNLOAD_ATTEMPTS - 1) break;
+        // A cached release redirect can carry an expired token. Ask GitHub for a fresh one.
+        if (response.status === 618) requestUrl = `${url}?release_retry=${randomUUID()}`;
         await sleep(retryDelay(response, attempt));
         continue;
       }
