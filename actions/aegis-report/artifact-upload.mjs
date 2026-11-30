@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname, join, win32 } from "node:path";
 import artifact from "@actions/artifact";
 import legacyArtifact from "@actions/artifact-ghes";
+import { isGitHubEnterpriseServer } from "../github-server.cjs";
 
 const reportPaths = {
   linux: "/var/log/aegis/service.jsonl",
@@ -20,7 +22,9 @@ export function aegisReportPath(platform = process.platform, env = process.env) 
 
 export function artifactName(action, env = process.env) {
   const safe = (value) => value.replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 128);
-  return `aegis-service-log-${safe(env.GITHUB_JOB || "job")}-${safe(action || "aegis-report")}`;
+  const name = `aegis-service-log-${safe(env.GITHUB_JOB || "job")}-${safe(action || "aegis-report")}`;
+  // The legacy client merges files by artifact name, and matrix legs share GITHUB_JOB.
+  return usesLegacyArtifacts(env) ? `${name}-${randomUUID()}` : name;
 }
 
 export function copyAegisReport(source, destination, platform = process.platform) {
@@ -34,8 +38,7 @@ export function copyAegisReport(source, destination, platform = process.platform
 }
 
 export function usesLegacyArtifacts(env = process.env) {
-  const { hostname } = new URL(env.GITHUB_SERVER_URL || "https://github.com");
-  return hostname !== "github.com" && !hostname.endsWith(".ghe.com");
+  return isGitHubEnterpriseServer(env.GITHUB_SERVER_URL);
 }
 
 export async function uploadAegisReport({ action, env = process.env } = {}) {

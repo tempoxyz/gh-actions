@@ -105,6 +105,8 @@ On GitHub Enterprise Server, Secure Runner uses the StepSecurity customer and
 registered server name returned with the STS lease. Explicit `customer` and
 `server-name` inputs override the lease values and also work with an STS that
 returns only a credential.
+If either value is missing, the action warns and uses the inline egress policy.
+The StepSecurity self-hosted agent requires both values to install.
 
 ## Degraded runs
 

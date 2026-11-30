@@ -6,8 +6,9 @@ const {
 } = require("../step-security-sts/main.cjs");
 const { endpoint } = require("../step-security-sts/http.cjs");
 const { disabledMessage, isServiceDisabled } = require("../step-security-sts/status.cjs");
+const { isGitHubEnterpriseServer } = require("../github-server.cjs");
 const { warning } = require("./annotations.cjs");
-const { runHardenRunner } = require("./run.cjs");
+const { registrationInputs, runHardenRunner } = require("./run.cjs");
 
 // GitHub state key recorded when Harden Runner runs without the policy store,
 // either because a fork pull request received no OIDC token or because no
@@ -168,6 +169,19 @@ async function main({
     append(state, "step_security_server_name", serverName);
     runnerEnv.STATE_step_security_customer = customer;
     runnerEnv.STATE_step_security_server_name = serverName;
+  }
+  const { INPUT_CUSTOMER: customer, "INPUT_SERVER-NAME": serverName } = registrationInputs(runnerEnv);
+  if (isGitHubEnterpriseServer(env.GITHUB_SERVER_URL) && (!customer || !serverName)) {
+    warning(
+      "GitHub Enterprise Server requires both customer and server-name from the StepSecurity STS lease " +
+        `or the action inputs. Harden Runner will use the workflow's inline ${inlineEgressPolicy(env)} policy. ` +
+        "Stored egress policies and the StepSecurity self-hosted agent are unavailable without the registration.",
+      "StepSecurity policy store unavailable",
+      env,
+    );
+    append(state, INLINE_POLICY_STATE, "true");
+    startHardenRunner(run, null, runnerEnv);
+    return;
   }
   startHardenRunner(run, result.token, runnerEnv);
 }

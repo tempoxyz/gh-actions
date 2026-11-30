@@ -1087,6 +1087,8 @@ actions:
     ref_type: branch
     sha: aebdcf6156ab6691adf63218240e476564a1ed4c
     strip_dev_dependencies: true
+    security_patches:
+      - vendor/patches/harden-runner-enterprise-cloud.patch
     exclude:
       - src/
       - images/
@@ -1102,6 +1104,7 @@ actions:
       images/, docs/, tsconfig*.json, jest.config.*, .eslintrc*, package-lock.json, **/*.test.*,
       osv-scanner.toml. Development dependencies are removed from package.json because the
       checked-in dist bundles run directly and no packages are installed at runtime.
+      The local patch preserves cloud policy lookup on Enterprise Cloud data-residency hosts.
 
   - name: taiki-e/install-action
     ref: main

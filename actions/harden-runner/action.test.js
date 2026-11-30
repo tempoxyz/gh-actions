@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const os = require("node:os");
+const vm = require("node:vm");
 const { hardenRunnerEnv } = require("./run.cjs");
 const { main: preMain } = require("./pre.cjs");
 const { main: mainMain } = require("./main.cjs");
@@ -236,7 +237,7 @@ test("the lease registration reaches Harden Runner during setup, main, and clean
   const inputs = { INPUT_CUSTOMER: "", "INPUT_SERVER-NAME": "" };
   await capturedLogs(() =>
     preMain({
-      env: { ...oidcEnv, ...inputs, GITHUB_STATE: state },
+      env: { ...oidcEnv, ...inputs, GITHUB_STATE: state, GITHUB_SERVER_URL: "https://github.example.com" },
       run,
       exchange: async () => ({
         token,
@@ -274,6 +275,88 @@ test("explicit enterprise inputs override the STS lease registration", () => {
   });
   assert.equal(env.INPUT_CUSTOMER, "explicit-customer");
   assert.equal(env["INPUT_SERVER-NAME"], "explicit-server");
+});
+
+test("Enterprise Cloud retains the normal policy-store path in every vendor bundle", () => {
+  const vendor = path.join(__dirname, "../../vendor/step-security/harden-runner");
+  for (const entry of ["dist/pre/index.js", "dist/index.js", "dist/post/index.js"]) {
+    const source = fs.readFileSync(path.join(vendor, entry), "utf8");
+    const classifier = source.match(/^function (?:common_)?isGHES\([^\n]+\) \{[\s\S]*?^\}/m);
+    assert.ok(classifier, `GHES detection is missing from ${entry}`);
+    const isGHES = vm.runInNewContext(`(${classifier[0]})`, { URL });
+    assert.equal(isGHES("https://company.ghe.com"), false, entry);
+    assert.equal(isGHES("https://github.com/"), false, entry);
+    assert.equal(isGHES("https://github.example.com"), true, entry);
+    assert.equal(isGHES("https://company.ghe.com.example.org"), true, entry);
+  }
+});
+
+test("a successful lease without GHES registration warns, uses the inline policy, and is revoked", async () => {
+  const state = stateFile();
+  const calls = [];
+  const run = (phase, token) => calls.push([phase, token]);
+  const result = {
+    token: "step_test_short_lived_api_key",
+    leaseId: "11111111-1111-4111-8111-111111111111",
+    rawHost: "example.net",
+  };
+  const { lines } = await capturedLogs(() =>
+    preMain({
+      env: {
+        ...oidcEnv,
+        GITHUB_STATE: state,
+        GITHUB_SERVER_URL: "https://github.example.com",
+        INPUT_CUSTOMER: "explicit-customer",
+        "INPUT_SERVER-NAME": " ",
+        "INPUT_EGRESS-POLICY": "block",
+      },
+      run,
+      exchange: async () => result,
+    }),
+  );
+  assert.ok(lines.some((line) =>
+    line.startsWith("::warning title=StepSecurity policy store unavailable::") &&
+    line.includes("both customer and server-name") &&
+    line.includes("inline block policy"),
+  ));
+  const saved = fs.readFileSync(state, "utf8");
+  assert.match(saved, /^inline_policy=true$/m);
+  assert.match(saved, /^lease_id=11111111-1111-4111-8111-111111111111$/m);
+  const env = { STATE_inline_policy: "true", STATE_token: result.token };
+  mainMain({ env, run });
+  let revoked = false;
+  await postMain({ env, run, revoke: async () => { revoked = true; } });
+  assert.deepEqual(calls, [["pre", null], ["main", null], ["post", null]]);
+  assert.equal(revoked, true);
+});
+
+test("Enterprise Cloud and GHES with manual registration use a lease without registration metadata", async () => {
+  for (const inputs of [
+    { GITHUB_SERVER_URL: "https://company.ghe.com" },
+    {
+      GITHUB_SERVER_URL: "https://github.example.com",
+      INPUT_CUSTOMER: "explicit-customer",
+      "INPUT_SERVER-NAME": "explicit-server",
+    },
+  ]) {
+    const state = stateFile();
+    const token = "step_test_short_lived_api_key";
+    const calls = [];
+    const { lines } = await capturedLogs(() =>
+      preMain({
+        env: { ...oidcEnv, ...inputs, GITHUB_STATE: state },
+        run: (phase, key) => calls.push([phase, key]),
+        exchange: async () => ({
+          token,
+          leaseId: "11111111-1111-4111-8111-111111111111",
+          rawHost: "example.net",
+        }),
+      }),
+    );
+    assert.deepEqual(calls, [["pre", token]]);
+    assert.doesNotMatch(lines.join("\n"), /::warning/);
+    assert.doesNotMatch(fs.readFileSync(state, "utf8"), /inline_policy/);
+  }
 });
 
 test("skips Harden Runner cleanly on Windows ARM64", async () => {

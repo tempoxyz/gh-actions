@@ -39,6 +39,20 @@ test("selects the legacy artifact client only on GitHub Enterprise Server", () =
   assert.equal(usesLegacyArtifacts({ GITHUB_SERVER_URL: "https://github.example.com" }), true);
 });
 
+test("legacy matrix jobs use separate artifact names without changing cloud names", () => {
+  const { artifactName } = require("./dist/artifact-upload.cjs");
+  const env = { GITHUB_SERVER_URL: "https://github.example.com", GITHUB_JOB: "test" };
+  const names = Array.from({ length: 3 }, () => artifactName("secure-runner", env));
+  assert.equal(new Set(names).size, names.length);
+  for (const name of names) {
+    assert.match(name, /^aegis-service-log-test-secure-runner-[0-9a-f-]{36}$/);
+  }
+  assert.equal(
+    artifactName("secure-runner", { ...env, GITHUB_SERVER_URL: "https://company.ghe.com" }),
+    "aegis-service-log-test-secure-runner",
+  );
+});
+
 test("post skips teardown only on explicitly GitHub-hosted runners", async () => {
   const { main: postMain } = require("./post.cjs");
   const failing = () => {

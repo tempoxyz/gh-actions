@@ -1,0 +1,24 @@
+--- a/dist/pre/index.js
++++ b/dist/pre/index.js
+@@ -85307,3 +85307,4 @@
+ function isGHES(serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com") {
+-    return serverUrl !== "https://github.com";
++    const { hostname } = new URL(serverUrl);
++    return hostname !== "github.com" && !hostname.endsWith(".ghe.com");
+ }
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -32109,3 +32109,4 @@
+ function common_isGHES(serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com") {
+-    return serverUrl !== "https://github.com";
++    const { hostname } = new URL(serverUrl);
++    return hostname !== "github.com" && !hostname.endsWith(".ghe.com");
+ }
+--- a/dist/post/index.js
++++ b/dist/post/index.js
+@@ -32117,3 +32117,4 @@
+ function common_isGHES(serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com") {
+-    return serverUrl !== "https://github.com";
++    const { hostname } = new URL(serverUrl);
++    return hostname !== "github.com" && !hostname.endsWith(".ghe.com");
+ }

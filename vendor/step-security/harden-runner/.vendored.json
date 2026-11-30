@@ -10,6 +10,7 @@
   "files_removed": 70,
   "nested_rewrites": [],
   "transforms": [
-    "package.json:devDependencies"
+    "package.json:devDependencies",
+    "vendor/patches/harden-runner-enterprise-cloud.patch"
   ]
 }

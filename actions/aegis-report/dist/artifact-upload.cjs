@@ -56300,6 +56300,17 @@ var require_artifact_client2 = __commonJS({
   }
 });
 
+// ../github-server.cjs
+var require_github_server = __commonJS({
+  "../github-server.cjs"(exports2, module2) {
+    function isGitHubEnterpriseServer2(serverUrl) {
+      const { hostname } = new URL(serverUrl || "https://github.com");
+      return hostname !== "github.com" && !hostname.endsWith(".ghe.com");
+    }
+    module2.exports = { isGitHubEnterpriseServer: isGitHubEnterpriseServer2 };
+  }
+});
+
 // artifact-upload-entry.mjs
 var artifact_upload_entry_exports = {};
 __export(artifact_upload_entry_exports, {
@@ -56312,6 +56323,7 @@ module.exports = __toCommonJS(artifact_upload_entry_exports);
 
 // artifact-upload.mjs
 var import_node_child_process = require("node:child_process");
+var import_node_crypto4 = require("node:crypto");
 var import_node_fs2 = require("node:fs");
 var import_node_path = require("node:path");
 
@@ -100424,6 +100436,7 @@ var artifact_default = client;
 
 // artifact-upload.mjs
 var import_artifact_ghes = __toESM(require_artifact_client2(), 1);
+var import_github_server = __toESM(require_github_server(), 1);
 var reportPaths = {
   linux: "/var/log/aegis/service.jsonl",
   darwin: "/Library/Application Support/Aegis/service.jsonl"
@@ -100438,7 +100451,8 @@ function aegisReportPath(platform2 = process.platform, env = process.env) {
 }
 function artifactName(action5, env = process.env) {
   const safe = (value) => value.replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 128);
-  return `aegis-service-log-${safe(env.GITHUB_JOB || "job")}-${safe(action5 || "aegis-report")}`;
+  const name = `aegis-service-log-${safe(env.GITHUB_JOB || "job")}-${safe(action5 || "aegis-report")}`;
+  return usesLegacyArtifacts(env) ? `${name}-${(0, import_node_crypto4.randomUUID)()}` : name;
 }
 function copyAegisReport(source, destination, platform2 = process.platform) {
   (0, import_node_fs2.mkdirSync)((0, import_node_path.dirname)(destination), { recursive: true });
@@ -100450,8 +100464,7 @@ function copyAegisReport(source, destination, platform2 = process.platform) {
   }
 }
 function usesLegacyArtifacts(env = process.env) {
-  const { hostname } = new URL(env.GITHUB_SERVER_URL || "https://github.com");
-  return hostname !== "github.com" && !hostname.endsWith(".ghe.com");
+  return (0, import_github_server.isGitHubEnterpriseServer)(env.GITHUB_SERVER_URL);
 }
 async function uploadAegisReport({ action: action5, env = process.env } = {}) {
   const source = aegisReportPath(process.platform, env);
