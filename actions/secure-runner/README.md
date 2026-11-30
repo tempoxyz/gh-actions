@@ -74,7 +74,8 @@ repeatedly receiving the revoked key. This change does not promise zero raw
 Accepts all inputs and defaults from [Harden Runner](../harden-runner/action.yml)
 and forwards them unchanged: `step-security-sts-host`, `egress-policy`, `allowed-endpoints`,
 `denied-endpoints`, `disable-telemetry`, `disable-sudo-and-containers`,
-`disable-file-monitoring`, `deploy-on-self-hosted-vm`, and `token`. `socket-sts-host`
+`disable-file-monitoring`, `customer`, `server-name`, `deploy-on-self-hosted-vm`,
+and `token`. `socket-sts-host`
 selects the Socket STS. `aegis-version` selects an exact published release tag,
 including stable tags such as `v0.15.0` and prerelease tags such as
 `20260927T194115Z-5e7bd8b807b2`. When empty, the action selects the latest
@@ -99,6 +100,10 @@ policies must allow the network access needed to install and use Aegis.
 
 The action has no outputs. The Aegis binary and audit log live at fixed
 per-platform paths, and the audit log is uploaded as a job artifact at job end.
+
+On GitHub Enterprise Server, pass the StepSecurity customer and registered
+server name as the `customer` and `server-name` inputs to use the appliance's
+policy store.
 
 ## Degraded runs
 

@@ -16,6 +16,9 @@ characters and decoded payloads under 32 KiB. Links use deflate-compressed JSON
 and base64url when shorter than repeated `purl` parameters. Deploy Aegis server
 support for the `purls` parameter before releasing this action.
 
+On GitHub Enterprise Server, the post step uses the legacy GitHub artifact
+client. On GitHub.com and Enterprise Cloud it uses the current artifact client.
+
 The post-job error annotation puts complete exemption URLs before a preview of
 at most five package versions and instructions to rerun failed jobs after
 approval. Its escaped message stays at or below 4,000 characters, below the

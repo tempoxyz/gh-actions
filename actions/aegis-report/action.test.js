@@ -31,6 +31,14 @@ test("registers a post-job Aegis audit-log upload", () => {
   assert.match(fs.readFileSync(path.join(__dirname, "post.cjs"), "utf8"), /uploadAegisReport/);
 });
 
+test("selects the legacy artifact client only on GitHub Enterprise Server", () => {
+  const { usesLegacyArtifacts } = require("./dist/artifact-upload.cjs");
+  assert.equal(usesLegacyArtifacts({}), false);
+  assert.equal(usesLegacyArtifacts({ GITHUB_SERVER_URL: "https://github.com" }), false);
+  assert.equal(usesLegacyArtifacts({ GITHUB_SERVER_URL: "https://company.ghe.com" }), false);
+  assert.equal(usesLegacyArtifacts({ GITHUB_SERVER_URL: "https://github.example.com" }), true);
+});
+
 test("post skips teardown only on explicitly GitHub-hosted runners", async () => {
   const { main: postMain } = require("./post.cjs");
   const failing = () => {

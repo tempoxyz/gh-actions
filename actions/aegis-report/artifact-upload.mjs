@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname, join, win32 } from "node:path";
 import artifact from "@actions/artifact";
+import legacyArtifact from "@actions/artifact-ghes";
 
 const reportPaths = {
   linux: "/var/log/aegis/service.jsonl",
@@ -32,6 +33,11 @@ export function copyAegisReport(source, destination, platform = process.platform
   }
 }
 
+export function usesLegacyArtifacts(env = process.env) {
+  const { hostname } = new URL(env.GITHUB_SERVER_URL || "https://github.com");
+  return hostname !== "github.com" && !hostname.endsWith(".ghe.com");
+}
+
 export async function uploadAegisReport({ action, env = process.env } = {}) {
   const source = aegisReportPath(process.platform, env);
   if (!existsSync(source) || !statSync(source).isFile()) {
@@ -40,9 +46,18 @@ export async function uploadAegisReport({ action, env = process.env } = {}) {
   const destination = join(env.RUNNER_TEMP || dirname(source), "aegis-service.jsonl");
   copyAegisReport(source, destination);
   const name = artifactName(action, env);
-  const result = await artifact.uploadArtifact(name, [destination], dirname(destination), {
+  // The legacy artifact service on GitHub Enterprise Server requires the
+  // v1 client. Both clients use the runner's artifact-service credentials.
+  const legacy = usesLegacyArtifacts(env);
+  const client = legacy ? legacyArtifact.create() : artifact;
+  const result = await client.uploadArtifact(name, [destination], dirname(destination), {
     retentionDays: 7,
+    ...(legacy ? { continueOnError: false } : {}),
   });
-  console.log(`Uploaded Aegis audit log as artifact ${name} (ID ${result.id}).`);
+  if (legacy && result.failedItems.length > 0) {
+    throw new Error("GitHub Enterprise Server did not upload the Aegis audit log");
+  }
+  const id = result.id === undefined ? "" : ` (ID ${result.id})`;
+  console.log(`Uploaded Aegis audit log as artifact ${name}${id}.`);
   return result;
 }

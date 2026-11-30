@@ -1,1 +1,1 @@
-export { aegisReportPath, artifactName, uploadAegisReport } from "./artifact-upload.mjs";
+export { aegisReportPath, artifactName, uploadAegisReport, usesLegacyArtifacts } from "./artifact-upload.mjs";

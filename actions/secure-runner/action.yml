@@ -40,6 +40,14 @@ inputs:
     description: "Disable file monitoring"
     required: false
     default: "false"
+  customer:
+    description: "StepSecurity customer name for a registered GitHub Enterprise Server instance"
+    required: false
+    default: ""
+  server-name:
+    description: "GitHub Enterprise Server instance name as registered with StepSecurity"
+    required: false
+    default: ""
   deploy-on-self-hosted-vm:
     description: "Deploy Harden Runner directly on an ephemeral self-hosted Linux VM"
     required: false
