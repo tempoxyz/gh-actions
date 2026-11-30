@@ -1,4 +1,5 @@
 const https = require("node:https");
+const { isGitHubEnterpriseServer } = require("../github-server.cjs");
 const { host } = require("./host.js");
 const { isTransientStatus, retry } = require("./retry.js");
 
@@ -36,7 +37,19 @@ function stsRevocationRequestOptions(token) {
   };
 }
 
-async function revokeToken(token, stsHost, dependencies = {}) {
+function providerRevocationUrl(env) {
+  if (isGitHubEnterpriseServer(env.GITHUB_SERVER_URL)) {
+    const server = new URL(env.GITHUB_SERVER_URL);
+    if (server.protocol !== "https:" || server.username || server.password) {
+      throw new Error("GitHub Enterprise Server URL is invalid.");
+    }
+    return new URL("/api/v3/installation/token", server).href;
+  }
+  const apiUrl = env.GITHUB_API_URL || "https://api.github.com";
+  return `${apiUrl}/installation/token`;
+}
+
+async function revokeToken(token, stsHost, dependencies = {}, env = process.env) {
   const send = dependencies.request || request;
   const withRetry = dependencies.retry || retry;
   const log = dependencies.console || console;
@@ -69,9 +82,9 @@ async function revokeToken(token, stsHost, dependencies = {}) {
     log.warn("STS host state is unavailable; falling back to GitHub token revocation.");
   }
 
-  const apiUrl = process.env.GITHUB_API_URL || "https://api.github.com";
+  const providerUrl = providerRevocationUrl(env);
   const providerStatus = await withRetry(
-    () => send(`${apiUrl}/installation/token`, revocationRequestOptions(token)),
+    () => send(providerUrl, revocationRequestOptions(token)),
     { label: "GitHub token revocation", isTransient: isTransientStatus },
   );
   if (providerStatus !== 204 && providerStatus !== 401) {
@@ -116,7 +129,7 @@ async function main({ env = process.env, dependencies = {} } = {}) {
   }
 
   try {
-    await revokeToken(token, env.STATE_sts_host, dependencies);
+    await revokeToken(token, env.STATE_sts_host, dependencies, env);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     console.log(

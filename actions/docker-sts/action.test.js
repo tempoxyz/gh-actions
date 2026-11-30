@@ -204,3 +204,22 @@ test("post neither retries a permanent rejection nor reports its response body",
   });
   assert.equal(action.calls.length, 2);
 });
+
+test("uses the runner's Enterprise Server OIDC URL for exchange and lease release", async (t) => {
+  const oidcUrl = "https://git.example.test/_services/token/runner";
+  const action = setup(t, [ok({ value: jwt }), ok({ token, lease_id }),
+    ok({ value: "fresh.payload.signature" }), { status: 204 }], {
+    ACTIONS_ID_TOKEN_REQUEST_URL: oidcUrl,
+  });
+
+  await action.run();
+  await action.post();
+
+  for (const index of [0, 2]) {
+    const url = new URL(action.calls[index].url);
+    assert.equal(url.origin + url.pathname, oidcUrl);
+    assert.equal(url.searchParams.get("audience"), "dkr-sts.tempoxyz.org");
+  }
+  assert.equal(action.calls[1].headers.authorization, `Bearer ${jwt}`);
+  assert.equal(action.calls[3].headers.authorization, "Bearer fresh.payload.signature");
+});

@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const https = require("node:https");
+const { isGitHubEnterpriseServer } = require("../github-server.cjs");
 const { host } = require("./host.js");
 const { isTransientStatus, retry, retryAfterMs } = require("./retry.js");
 const { disabledWarning, isServiceDisabled, requireServiceEnabled } = require("./status.js");
@@ -43,7 +44,7 @@ function output(name, value) {
 
 function buildExchangeUrl(host, scope, policy, ttl) {
   const url = new URL(`https://${host}/sts/exchange`);
-  url.searchParams.set("scope", scope);
+  if (scope) url.searchParams.set("scope", scope);
   url.searchParams.set("identity", policy);
   if (ttl) url.searchParams.set("ttl", ttl);
   return url;
@@ -148,7 +149,11 @@ async function main() {
     return value;
   };
 
-  const scope = input("scope") || process.env.GITHUB_REPOSITORY;
+  // On Enterprise Server, STS can derive the default repository from the
+  // verified assertion. Leave explicit scopes and existing cloud calls intact.
+  const scope = input("scope") || (isGitHubEnterpriseServer(process.env.GITHUB_SERVER_URL)
+    ? ""
+    : process.env.GITHUB_REPOSITORY);
   let minted;
   try {
     minted = await exchange({

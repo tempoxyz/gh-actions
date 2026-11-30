@@ -143,7 +143,12 @@ test("post entrypoint rejects an unknown stored account before cleanup", () => {
 // Runs an entrypoint script inside a VM with a scripted HTTPS layer: the
 // status probe (main only), then the OIDC issuer, then the STS. `probe` is the
 // status body the STS answers with.
-async function runScript(script, { inputHost, rateLimited = false, probe = { status: "enabled" } }) {
+async function runScript(script, {
+  inputHost,
+  oidcUrl = "https://oidc.example/token",
+  rateLimited = false,
+  probe = { status: "enabled" },
+}) {
   const fs = require("node:fs");
   const vm = require("node:vm");
   const { EventEmitter } = require("node:events");
@@ -165,7 +170,7 @@ async function runScript(script, { inputHost, rateLimited = false, probe = { sta
       STATE_identity: "e2e",
       STATE_host: host,
       ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-token",
-      ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token",
+      ACTIONS_ID_TOKEN_REQUEST_URL: oidcUrl,
     },
   };
   const fakeModule = { exports: {} };
@@ -334,5 +339,18 @@ test("an inconclusive Cloudflare STS status probe never blocks the exchange", as
     const notes = logs.filter((line) => !line.startsWith("::add-mask::"));
     assert.equal(notes.length, 1, JSON.stringify(probe));
     assert.match(notes[0], /^Cloudflare STS status check was inconclusive \(unrecognized response\); continuing with the exchange\.$/);
+  }
+});
+
+test("exchange and cleanup use the runner's Enterprise Server OIDC URL", async () => {
+  const oidcUrl = "https://git.example.test/_services/token/runner?api-version=2";
+  for (const script of ["main.cjs", "post.cjs"]) {
+    const { calls, probes, host, fakeProcess } = await runScript(script, { oidcUrl });
+    assert.equal(fakeProcess.exitCode, undefined);
+    const requested = calls[probes].url;
+    assert.equal(requested.origin + requested.pathname, oidcUrl.split("?")[0]);
+    assert.equal(requested.searchParams.get("api-version"), "2");
+    assert.equal(requested.searchParams.get("audience"), host);
+    assert.equal(calls[probes + 1].options.headers.Authorization, "Bearer signed-oidc-token");
   }
 });
