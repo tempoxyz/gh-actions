@@ -2058,8 +2058,8 @@ jobs:
           }
           walk(root);
           migrations.sort((left, right) => compareName(left.name, right.name));
-          if (migrations.length === 0 || migrations.length > 100) {
-            throw new Error("D1 migration directory must contain between 1 and 100 .sql files");
+          if (migrations.length === 0 || migrations.length > 1000) {
+            throw new Error("D1 migration directory must contain between 1 and 1000 .sql files");
           }
           const manifest = `${JSON.stringify({ schemaVersion: 1, migrations })}\n`;
           if (Buffer.byteLength(manifest) > 2 * 1024 * 1024) {
