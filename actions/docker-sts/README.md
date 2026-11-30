@@ -35,3 +35,9 @@ steps:
       dockerhub-username: tempoxyz
       dockerhub-token: ${{ steps.docker-sts.outputs.token }}
 ```
+
+## GitHub Enterprise Server
+
+The action uses the runner's OIDC endpoint for both exchange and lease release.
+Use the same inputs on an Enterprise Server where STS has a policy for the
+workflow. STS selects the policy using the verified issuer and repository.

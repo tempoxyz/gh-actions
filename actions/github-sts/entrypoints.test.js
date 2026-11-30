@@ -443,3 +443,29 @@ test("exchange mints a token under the requested policy and reports failures by 
     { message: "GitHub STS exchange failed (HTTP 403): trust policy: subject did not match" },
   );
 });
+
+test("an omitted scope allows STS to use the signed repository", () => {
+  const url = buildExchangeUrl("sts.example.test", "", "read", "");
+  assert.equal(url.searchParams.has("scope"), false);
+  assert.equal(url.searchParams.get("identity"), "read");
+});
+
+test("Enterprise Server cleanup falls back to the runner's GitHub instance", async () => {
+  const calls = [];
+  const statuses = [503, 204, 204];
+  await revokeToken("test-token", "sts.example.test", {
+    request: async (url, options) => {
+      calls.push(url);
+      assert.equal(options.headers.Authorization, "Bearer test-token");
+      return statuses.shift();
+    },
+    retry: async (operation) => operation(),
+    console: { log() {}, warn() {} },
+  }, { GITHUB_SERVER_URL: "https://git.example.test", GITHUB_API_URL: "https://api.github.com" });
+
+  assert.deepEqual(calls, [
+    "https://sts.example.test/sts/exchange",
+    "https://git.example.test/api/v3/installation/token",
+    "https://sts.example.test/sts/exchange",
+  ]);
+});

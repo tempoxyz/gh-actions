@@ -13,7 +13,7 @@ versions that use `GET` remain compatible during the coordinated rollout.
 
 | Name | Description | Required | Default |
 |------|-------------|----------|---------|
-| `scope` | Repository (`org/repo`) or organization whose trust policy to use | No | Current repository |
+| `scope` | Repository (`org/repo`) whose trust policy to use | No | Current repository |
 | `policy` | Trust policy name (fetches file in `.github/sts/<policy>.sts.yaml` within `scope` repo) | Yes | |
 | `ttl` | Requested maximum lifetime (`30s`, `5m`, or `1h`) | No | Service/policy maximum |
 | `host` | GitHub STS hostname, without a scheme, port, or path | No | `gh-sts.tempoxyz.net` |
@@ -98,3 +98,10 @@ annotation titled "GitHub STS disabled" naming the reason and fails at once,
 since the job needs the token, rather than retrying for the rest of
 `retry-timeout`. Any other answer to the probe, or none, is inconclusive and the
 exchange proceeds.
+
+## GitHub Enterprise Server
+
+Use the same action inputs on an Enterprise Server with an STS trust policy.
+STS identifies the instance from the verified workflow OIDC assertion and reads
+the policy on that instance. An omitted `scope` uses the workflow repository.
+Cleanup tries STS first and falls back to the runner's Enterprise Server API.

@@ -6,7 +6,7 @@ description: >-
 inputs:
   scope:
     description: >-
-      Repository (org/repo) or organization whose trust policy to use
+      Repository (org/repo) whose trust policy to use. Defaults to the workflow repository.
     required: false
     default: ""
   policy:

@@ -88,3 +88,9 @@ node --test actions/cloudflare-sts/*.test.js
 ```
 
 The repository's Action Tests workflow discovers these tests automatically.
+
+## GitHub Enterprise Server
+
+The action uses the runner's OIDC endpoint for both exchange and cleanup.
+Use the same inputs on an Enterprise Server where STS has a policy for the
+workflow. STS selects the policy using the verified issuer and repository.
