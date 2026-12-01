@@ -11,6 +11,7 @@ and [composite action](../scan-github-actions) use this same linter alongside zi
 | Input | Description | Default |
 |-------|-------------|---------|
 | `args` | Arguments passed to jactionlint | `--color` |
+| `workflows-only` | Lint the workflow files under `.github/workflows`. Use `args` for options only in this mode. | `false` |
 
 ```yaml
 steps:
@@ -29,3 +30,6 @@ To lint a single workflow, pass its path in `args`.
 ```
 
 Set repository-specific rules in `.github/jactionlint.yaml`.
+
+The old `actions/actionlint` path is a deprecated alias. Update callers to
+`actions/jactionlint` and use long options such as `--color` when updating their pins.

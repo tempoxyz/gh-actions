@@ -18,6 +18,11 @@ inputs:
     description: "Run jactionlint (workflow syntax, expression, and shellcheck/pyflakes checks) in addition to the zizmor security scan."
     required: false
     default: "true"
+  actionlint:
+    description: "Deprecated alias for the lint toggle."
+    deprecationMessage: "Use the jactionlint input to control workflow linting."
+    required: false
+    default: "true"
 
 runs:
   using: "composite"
@@ -34,5 +39,7 @@ runs:
         token: ${{ github.token }}
 
     - name: Lint GitHub Actions
-      if: ${{ !cancelled() && inputs.jactionlint == 'true' }}
+      if: ${{ !cancelled() && inputs.jactionlint == 'true' && inputs.actionlint == 'true' }}
       uses: $/actions/jactionlint
+      with:
+        workflows-only: "true"

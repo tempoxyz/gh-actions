@@ -6,10 +6,20 @@ inputs:
     description: "Arguments passed to jactionlint. The default lints the repository with the correctness profile."
     required: false
     default: "--color"
+  workflows-only:
+    description: "Limit linting to .github/workflows/*.yml and *.yaml. Pass only options in args when this is true."
+    required: false
+    default: "false"
 
 runs:
   using: "composite"
   steps:
+    - name: Ensure GitHub CLI supports attestation verification
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/../setup-foundry/ensure-gh.sh"
+
     - name: Install jactionlint
       shell: bash
       env:
@@ -38,7 +48,17 @@ runs:
       shell: bash
       env:
         ARGS: ${{ inputs.args }}
+        WORKFLOWS_ONLY: ${{ inputs.workflows-only }}
       run: |
         set -euo pipefail
+        set --
+        if [[ "$WORKFLOWS_ONLY" == true ]]; then
+          shopt -s nullglob
+          set -- .github/workflows/*.yml .github/workflows/*.yaml
+          if (( $# == 0 )); then
+            echo "No workflow files found under .github/workflows."
+            exit 0
+          fi
+        fi
         # shellcheck disable=SC2086  # args are intentionally word-split
-        jactionlint --profile correctness $ARGS
+        jactionlint --profile correctness $ARGS "$@"

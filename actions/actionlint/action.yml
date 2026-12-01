@@ -1,0 +1,54 @@
+name: "Deprecated workflow lint action"
+description: "Compatibility entry point for workflows migrating to actions/jactionlint"
+
+inputs:
+  args:
+    description: "Lint options and optional workflow files."
+    required: false
+    default: "-color"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Translate legacy lint flags
+      id: translate
+      shell: bash
+      env:
+        ARGS: ${{ inputs.args }}
+      run: |
+        set -euo pipefail
+        echo "::warning::Use tempoxyz/gh-actions/actions/jactionlint for workflow linting."
+        set -f
+        # shellcheck disable=SC2086  # The legacy input is whitespace-delimited.
+        set -- $ARGS
+        translated=()
+        workflows_only=true
+        while (( $# )); do
+          arg=$1
+          shift
+          case "$arg" in
+            --)
+              translated+=("$arg" "$@")
+              if (( $# )); then workflows_only=false; fi
+              break ;;
+            -) workflows_only=false ;;
+            -color=true) arg=--color ;;
+            -color=false|-no-color=true) arg=--no-color ;;
+            -no-color=false) arg=--color=auto ;;
+            -[a-z][a-z-]*) arg="-$arg" ;;
+            -*) ;;
+            *) workflows_only=false ;;
+          esac
+          translated+=("$arg")
+          case "$arg" in
+            --config-file|--format|--ignore|--stdin-filename|--shellcheck|--pyflakes)
+              if (( $# )); then translated+=("$1"); shift; fi ;;
+          esac
+        done
+        printf 'args=%s\nworkflows-only=%s\n' "${translated[*]-}" "$workflows_only" >> "$GITHUB_OUTPUT"
+
+    - name: Lint GitHub Actions
+      uses: $/actions/jactionlint
+      with:
+        args: ${{ steps.translate.outputs.args }}
+        workflows-only: ${{ steps.translate.outputs.workflows-only }}

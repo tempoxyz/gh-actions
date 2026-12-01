@@ -18,6 +18,11 @@ on:
         required: false
         type: boolean
         default: true
+      actionlint:
+        description: "Deprecated alias for the lint toggle. Use jactionlint for new callers."
+        required: false
+        type: boolean
+        default: true
       ensure-secure-runner:
         description: "Check that jobs start with secure-runner. Set false to skip the presence check and its annotations and summary."
         required: false
@@ -213,5 +218,7 @@ jobs:
           token: ${{ github.token }}
 
       - name: Lint GitHub Actions
-        if: ${{ !cancelled() && inputs.jactionlint }}
+        if: ${{ !cancelled() && inputs.jactionlint && inputs.actionlint }}
         uses: $/actions/jactionlint
+        with:
+          workflows-only: "true"

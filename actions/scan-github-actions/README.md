@@ -11,7 +11,9 @@ Both tools run together as a single check (a `Scan GitHub Actions` job in the re
 **Opinionated defaults** — zizmor online audits enabled, GitHub workflow annotations enabled, regular persona, and SARIF upload disabled; jactionlint enabled. Disable the lint pass with `jactionlint: false`. Override individual zizmor rules via a `zizmor.yml` config file, and jactionlint rules via `.github/jactionlint.yaml`, if needed.
 
 jactionlint uses the `correctness` profile to check workflow syntax, expressions,
-self-repository references, and composite action metadata. zizmor runs the security scan.
+and self-repository references. Both scan entry points lint the files under
+`.github/workflows`. Use [the standalone action](../jactionlint) to lint composite
+actions too. The `paths` input controls the zizmor scan.
 
 ## Usage
 
@@ -126,6 +128,7 @@ steps:
 | `paths` | Whitespace-separated paths for zizmor to scan. Defaults to the whole repo, covering first-party workflows and actions anywhere (e.g. across a monorepo). Narrow it (e.g. to `.github/`) to exclude vendored or third-party trees | `.` | reusable + composite |
 | `config` | Path to a [zizmor config file](https://docs.zizmor.sh/usage/#configuration) for rule overrides | `""` | reusable + composite |
 | `jactionlint` | Run jactionlint (syntax, expression, and shellcheck/pyflakes checks) alongside the zizmor scan | `true` | reusable + composite |
+| `actionlint` | Deprecated alias for the lint toggle. Passing `false` for either input disables linting | `true` | reusable + composite |
 | `pinact` | Run Pinact policy checks alongside zizmor and jactionlint | `true` | reusable only |
 | `pin-config` | Path to the caller repository's Pinact configuration; the default path is optional when absent | `.pinact.yaml` | reusable only |
 | `pin-no-api` | Perform offline pin validation without API-based comment or minimum-age verification | `false` | reusable only |

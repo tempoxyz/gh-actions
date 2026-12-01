@@ -271,6 +271,12 @@ jobs:
           gh --version
           [[ "$(command -v gh)" == "$RUNNER_TEMP"/foundry-gh.*/bin/gh ]]
           forge --version
+      - name: Remove the bootstrapped GitHub CLI before the lint smoke test
+        run: mv "$(command -v gh)" "$RUNNER_TEMP/hidden-foundry-gh"
+      - name: Lint through the compatibility action with the original CLI fixture
+        uses: $/actions/actionlint
+        with:
+          args: -color .github/workflows/scan-github-actions-ci.yml
 
   setup-mold-non-linux:
     name: setup-mold skips installation (${{ matrix.os }})
@@ -479,6 +485,12 @@ jobs:
           echo "$output"
           test "$status" -eq 1
           grep -F 'input "unknown-input" is not defined' <<< "$output" | grep -Fq '[unknown-action-input]'
+      - name: Run zizmor only through the deprecated lint opt-out
+        # The broken workflow makes the lint pass fail if the alias is ignored.
+        uses: $/actions/scan-github-actions
+        with:
+          actionlint: "false" # jactionlint ignore=deprecated-action-input
+          paths: .github/workflows/ci.yml
       - name: Run composite on broken fixture (expected to fail)
         id: scan
         continue-on-error: true
