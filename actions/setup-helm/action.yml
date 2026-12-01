@@ -34,7 +34,7 @@ runs:
         # assets on GitHub.
         curl -fsSL --retry 3 -o "$INSTALL_DIR/$TAR" "https://get.helm.sh/$TAR"
         curl -fsSL --retry 3 -o "$INSTALL_DIR/$TAR.sha256sum" "https://get.helm.sh/$TAR.sha256sum"
-        curl -fsSL --retry 3 -o "$INSTALL_DIR/$TAR.asc" "https://github.com/helm/helm/releases/download/${VERSION}/${TAR}.asc"
+        bash "$GITHUB_ACTION_PATH/../_shared/download-github-release.sh" "https://github.com/helm/helm/releases/download/${VERSION}/${TAR}.asc" "$INSTALL_DIR/$TAR.asc" --retry 3
         (cd "$INSTALL_DIR" && sha256sum -c "$TAR.sha256sum")
 
         # Each Helm release is signed by one of the maintainers listed in the project's KEYS file,

@@ -13,7 +13,7 @@ test("retries transient release-asset download failures", () => {
   ]) {
     assert.ok(
       manifest.includes(
-        `curl -fsSL --connect-timeout 10 --retry 3 -o "$INSTALL_DIR/${asset}"`,
+        `download-github-release.sh" "$BASE_URL/${asset}" "$INSTALL_DIR/${asset}" --connect-timeout 10 --retry 3`,
       ),
     );
   }

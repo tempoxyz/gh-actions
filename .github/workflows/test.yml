@@ -264,7 +264,7 @@ jobs:
             echo "$RUNNER_TEMP/old-gh" >> "$GITHUB_PATH"
           fi
       - name: Install attested Foundry with bootstrapped GitHub CLI
-        uses: tempoxyz/gh-actions/actions/setup-foundry@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: ./actions/setup-foundry # zizmor: ignore[self-repository] Exercise the checked-out installer.
         with:
           version: nightly
           cache: "false"
@@ -541,7 +541,7 @@ jobs:
           echo "include=^${ACTION_NAME}$" >> "$GITHUB_OUTPUT"
           echo "policy=$policy" >> "$GITHUB_OUTPUT"
       - name: Install pinact
-        uses: tempoxyz/gh-actions/actions/setup-pinact@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: ./actions/setup-pinact # zizmor: ignore[self-repository] Exercise the checked-out installer.
         with:
           version: v5.0.1
       - name: Verify timestamp tag comment
@@ -603,7 +603,7 @@ jobs:
       # a rotated Argo key, a changed Foundry release layout, or a broken attestation lookup
       # should fail here, not in a consumer.
       - name: Smoke test setup-argo-cli (cosign key signature)
-        uses: tempoxyz/gh-actions/actions/setup-argo-cli@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: ./actions/setup-argo-cli # zizmor: ignore[self-repository] Exercise the checked-out installer.
       - name: Smoke test setup-foundry stable (SLSA attestation)
         id: foundry-stable
         uses: ./actions/setup-foundry # zizmor: ignore[self-repository] Exercise the checked-out installer.
@@ -618,23 +618,23 @@ jobs:
       - name: Smoke test setup-terraform (HashiCorp GPG signature)
         uses: tempoxyz/gh-actions/actions/setup-terraform@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
       - name: Smoke test setup-helm default (maintainer GPG signature)
-        uses: tempoxyz/gh-actions/actions/setup-helm@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: ./actions/setup-helm # zizmor: ignore[self-repository] Exercise the checked-out installer.
       - name: Smoke test setup-helm v4.1.1 (a release signed by a different maintainer key)
-        uses: tempoxyz/gh-actions/actions/setup-helm@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: ./actions/setup-helm # zizmor: ignore[self-repository] Exercise the checked-out installer.
         with:
           version: v4.1.1
       - name: Smoke test setup-mold (digest-pinned install)
-        uses: tempoxyz/gh-actions/actions/setup-mold@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: ./actions/setup-mold # zizmor: ignore[self-repository] Exercise the checked-out installer.
         with:
           make-default: "false"
       # Scoped to the new first-party actions: older files in actions/ contain test fixtures and
       # identifiers that typos flags, and adopting typos repo-wide is a separate decision.
       - name: Smoke test actionlint (digest-pinned image) on this repository's workflows
-        uses: tempoxyz/gh-actions/actions/actionlint@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: ./actions/actionlint # zizmor: ignore[self-repository] Exercise the checked-out installer.
       - name: Shellcheck cargo-cooldown script
         run: shellcheck actions/cargo-cooldown/check.sh
       - name: Smoke test typos (release attestation) on the first-party action sources
-        uses: tempoxyz/gh-actions/actions/typos@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: ./actions/typos # zizmor: ignore[self-repository] Exercise the checked-out installer.
         with:
           files: actions/check-needs actions/pr-comment actions/typos actions/gh-release actions/changed-paths actions/cargo-cooldown actions/cargo-install actions/slack-notify actions/setup-mold
       - name: Create cargo-cooldown fixture
@@ -660,7 +660,7 @@ jobs:
           COOLDOWN_NOW: invalid
           COOLDOWN_SKIP_REGISTRIES: "["
           COOLDOWN_TTL_SECONDS: invalid
-        uses: tempoxyz/gh-actions/actions/cargo-cooldown@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: ./actions/cargo-cooldown # zizmor: ignore[self-repository] Exercise the checked-out installer.
         with:
           cooldown-days: 7
           strict-project-config: true
@@ -839,12 +839,15 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         uses: tempoxyz/gh-actions/vendor/dtolnay/rust-toolchain@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+      - name: Test PowerShell release redirect recovery
+        run: node --test --test-name-pattern PowerShell actions/_shared/download-github-release.test.js
       - name: Create Windows cargo-cooldown fixture and user policy
         shell: pwsh
         run: |
           $fixture = Join-Path $env:RUNNER_TEMP "cargo-cooldown-windows-fixture"
           $userCargoHome = Join-Path $env:RUNNER_TEMP "cargo-cooldown-windows-home"
-          New-Item -ItemType Directory -Force (Join-Path $fixture "src"), $userCargoHome | Out-Null
+          $cleanCargoHome = Join-Path $env:RUNNER_TEMP "cargo-cooldown-windows-clean-home"
+          New-Item -ItemType Directory -Force (Join-Path $fixture "src"), $userCargoHome, $cleanCargoHome | Out-Null
           Set-Content -Path (Join-Path $fixture "Cargo.toml") -Value @'
           [package]
           name = "cargo-cooldown-windows-fixture"
@@ -860,12 +863,32 @@ jobs:
           git -C $fixture init
           git -C $fixture add Cargo.lock Cargo.toml src/main.rs
           git -C $fixture -c user.name=cargo-cooldown-test -c user.email=cargo-cooldown-test@example.invalid commit -m "test: add fixture"
+      - name: Smoke test native Windows cargo-cooldown
+        id: cargo-cooldown-windows
+        env:
+          CARGO_HOME: ${{ runner.temp }}\cargo-cooldown-windows-clean-home
+        uses: ./actions/cargo-cooldown # zizmor: ignore[self-repository] Exercise the checked-out installer.
+        with:
+          working-directory: ${{ runner.temp }}\cargo-cooldown-windows-fixture
+      - name: Assert native Windows verifier outputs
+        shell: pwsh
+        env:
+          VERIFIER_PATH: ${{ steps.cargo-cooldown-windows.outputs.verifier-path }}
+          VERIFIER_SHA256: ${{ steps.cargo-cooldown-windows.outputs.verifier-sha256 }}
+        run: |
+          if (-not $env:VERIFIER_PATH -or -not (Test-Path -LiteralPath $env:VERIFIER_PATH -PathType Leaf)) {
+            throw "Native Windows cargo-cooldown did not publish an installed verifier path"
+          }
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $env:VERIFIER_PATH).Hash
+          if ($actual -ne $env:VERIFIER_SHA256) {
+            throw "Native Windows cargo-cooldown verifier hash differs from the published digest"
+          }
       - name: Reject native Windows user cargo-cooldown policy
         id: cargo-cooldown-windows-user-policy
         continue-on-error: true
         env:
           CARGO_HOME: ${{ runner.temp }}\cargo-cooldown-windows-home
-        uses: tempoxyz/gh-actions/actions/cargo-cooldown@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: ./actions/cargo-cooldown # zizmor: ignore[self-repository] Exercise the checked-out installer.
         with:
           working-directory: ${{ runner.temp }}\cargo-cooldown-windows-fixture
       - name: Assert native Windows user policy was rejected

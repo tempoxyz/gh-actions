@@ -54,7 +54,7 @@ runs:
         ASSET="mold-${MOLD_VERSION}-${ARCH}-linux.tar.gz"
         TMP="${RUNNER_TEMP:?}/mold"
         mkdir -p "$TMP"
-        curl -fsSL --retry 3 -o "$TMP/$ASSET" "https://github.com/rui314/mold/releases/download/v${MOLD_VERSION}/${ASSET}"
+        bash "$GITHUB_ACTION_PATH/../_shared/download-github-release.sh" "https://github.com/rui314/mold/releases/download/v${MOLD_VERSION}/${ASSET}" "$TMP/$ASSET" --retry 3
         echo "$EXPECTED  $TMP/$ASSET" | sha256sum -c
         SUDO=""
         [ "$(id -u)" = 0 ] || SUDO=sudo

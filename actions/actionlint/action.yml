@@ -25,7 +25,7 @@ runs:
         ASSET="actionlint_${ACTIONLINT_VERSION}_linux_${ARCH}.tar.gz"
         INSTALL_DIR="${RUNNER_TEMP:?}/actionlint-bin"
         mkdir -p "$INSTALL_DIR"
-        curl -fsSL --retry 3 -o "$INSTALL_DIR/$ASSET" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${ASSET}"
+        bash "$GITHUB_ACTION_PATH/../_shared/download-github-release.sh" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${ASSET}" "$INSTALL_DIR/$ASSET" --retry 3
         echo "${SHA256}  ${INSTALL_DIR}/${ASSET}" | sha256sum --check --strict
         tar -xzf "$INSTALL_DIR/$ASSET" -C "$INSTALL_DIR" actionlint
         echo "$INSTALL_DIR" >> "$GITHUB_PATH"

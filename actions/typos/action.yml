@@ -40,7 +40,7 @@ runs:
         ASSET="typos-${VERSION}-${ARCH}-unknown-linux-musl.tar.gz"
         INSTALL_DIR="${RUNNER_TEMP:?}/typos-bin"
         mkdir -p "$INSTALL_DIR"
-        curl -fsSL --retry 3 -o "$INSTALL_DIR/$ASSET" "https://github.com/crate-ci/typos/releases/download/${VERSION}/${ASSET}"
+        bash "$GITHUB_ACTION_PATH/../_shared/download-github-release.sh" "https://github.com/crate-ci/typos/releases/download/${VERSION}/${ASSET}" "$INSTALL_DIR/$ASSET" --retry 3
         # typos publishes no build provenance, but its releases are immutable and GitHub attests
         # every asset: this proves the tarball is the one attached to the release.
         gh release verify-asset "$VERSION" "$INSTALL_DIR/$ASSET" --repo crate-ci/typos
