@@ -846,7 +846,8 @@ jobs:
         run: |
           $fixture = Join-Path $env:RUNNER_TEMP "cargo-cooldown-windows-fixture"
           $userCargoHome = Join-Path $env:RUNNER_TEMP "cargo-cooldown-windows-home"
-          New-Item -ItemType Directory -Force (Join-Path $fixture "src"), $userCargoHome | Out-Null
+          $cleanCargoHome = Join-Path $env:RUNNER_TEMP "cargo-cooldown-windows-clean-home"
+          New-Item -ItemType Directory -Force (Join-Path $fixture "src"), $userCargoHome, $cleanCargoHome | Out-Null
           Set-Content -Path (Join-Path $fixture "Cargo.toml") -Value @'
           [package]
           name = "cargo-cooldown-windows-fixture"
@@ -862,6 +863,26 @@ jobs:
           git -C $fixture init
           git -C $fixture add Cargo.lock Cargo.toml src/main.rs
           git -C $fixture -c user.name=cargo-cooldown-test -c user.email=cargo-cooldown-test@example.invalid commit -m "test: add fixture"
+      - name: Smoke test native Windows cargo-cooldown
+        id: cargo-cooldown-windows
+        env:
+          CARGO_HOME: ${{ runner.temp }}\cargo-cooldown-windows-clean-home
+        uses: ./actions/cargo-cooldown # zizmor: ignore[self-repository] Exercise the checked-out installer.
+        with:
+          working-directory: ${{ runner.temp }}\cargo-cooldown-windows-fixture
+      - name: Assert native Windows verifier outputs
+        shell: pwsh
+        env:
+          VERIFIER_PATH: ${{ steps.cargo-cooldown-windows.outputs.verifier-path }}
+          VERIFIER_SHA256: ${{ steps.cargo-cooldown-windows.outputs.verifier-sha256 }}
+        run: |
+          if (-not $env:VERIFIER_PATH -or -not (Test-Path -LiteralPath $env:VERIFIER_PATH -PathType Leaf)) {
+            throw "Native Windows cargo-cooldown did not publish an installed verifier path"
+          }
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $env:VERIFIER_PATH).Hash
+          if ($actual -ne $env:VERIFIER_SHA256) {
+            throw "Native Windows cargo-cooldown verifier hash differs from the published digest"
+          }
       - name: Reject native Windows user cargo-cooldown policy
         id: cargo-cooldown-windows-user-policy
         continue-on-error: true
