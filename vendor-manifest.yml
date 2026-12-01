@@ -1086,6 +1086,7 @@ actions:
     strip_dev_dependencies: true
     security_patches:
       - vendor/patches/harden-runner-enterprise-cloud.patch
+      - vendor/patches/harden-runner-ghes-job-summary.patch
     exclude:
       - src/
       - images/
@@ -1102,6 +1103,8 @@ actions:
       osv-scanner.toml. Development dependencies are removed from package.json because the
       checked-in dist bundles run directly and no packages are installed at runtime.
       The local patch preserves cloud policy lookup on Enterprise Cloud data-residency hosts.
+      For GHES Linux VMs, the release download uses public access and the post step publishes
+      the job summary using the qualified registration.
 
   - name: taiki-e/install-action
     ref: main

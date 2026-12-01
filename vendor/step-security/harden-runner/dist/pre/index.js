@@ -85747,9 +85747,8 @@ var install_agent_awaiter = (undefined && undefined.__awaiter) || function (this
 
 function installAgent(isTLS, configStr) {
     return install_agent_awaiter(this, void 0, void 0, function* () {
-        // Note: to avoid github rate limiting
-        const token = lib_core.getInput("token", { required: true });
-        const auth = `token ${token}`;
+        // GHES job tokens are scoped to the appliance; the pinned release is public.
+        const auth = isGHES() ? undefined : `token ${lib_core.getInput("token", { required: true })}`;
         const variant = process.arch === "x64" ? "amd64" : "arm64";
         let downloadPath;
         external_fs_.appendFileSync(process.env.GITHUB_STATE, `isTLS=${isTLS}${external_os_.EOL}`, {
@@ -87170,6 +87169,9 @@ function installAgentForSelfHosted(owner, confg) {
                     else {
                         const content = external_fs_.readFileSync(statusFile, "utf-8");
                         console.log(content);
+                        if (confg.is_ghes) {
+                            external_fs_.appendFileSync(process.env.GITHUB_STATE, `correlation_id=${confg.correlation_id}${external_os_.EOL}addSummary=true${external_os_.EOL}`, { encoding: "utf8" });
+                        }
                         break;
                     }
                 }

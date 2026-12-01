@@ -107,6 +107,10 @@ registered server name returned with the STS lease. Explicit `customer` and
 returns only a credential.
 If either value is missing, the action warns and uses the inline egress policy.
 The StepSecurity self-hosted agent requires both values to install.
+With `deploy-on-self-hosted-vm: true` on an ephemeral GHES Linux runner,
+Harden Runner downloads its checksum-pinned public release anonymously.
+Once the agent uploads its events, the post step publishes StepSecurity's
+report in the GitHub Actions job summary.
 
 ## Degraded runs
 

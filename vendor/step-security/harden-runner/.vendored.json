@@ -11,6 +11,7 @@
   "nested_rewrites": [],
   "transforms": [
     "package.json:devDependencies",
-    "vendor/patches/harden-runner-enterprise-cloud.patch"
+    "vendor/patches/harden-runner-enterprise-cloud.patch",
+    "vendor/patches/harden-runner-ghes-job-summary.patch"
   ]
 }

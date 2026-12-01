@@ -32084,8 +32084,17 @@ function addSummary() {
         if (!owner || !repo || !run_id || !correlation_id) {
             return;
         }
+        const enterpriseServer = common_isGHES();
+        let summaryOwner = owner;
+        if (enterpriseServer) {
+            const inputs = common_getGHESInputs();
+            if (!inputs) {
+                return;
+            }
+            summaryOwner = [inputs.customer, inputs.server_name, owner].map(encodeURIComponent).join("::");
+        }
         // Fetch job summary from API
-        const apiUrl = `${configs_STEPSECURITY_API_URL}/github/${owner}/${repo}/actions/runs/${run_id}/correlation/${correlation_id}/job-markdown-summary`;
+        const apiUrl = `${configs_STEPSECURITY_API_URL}/github/${summaryOwner}/${repo}/actions/runs/${run_id}/correlation/${correlation_id}/job-markdown-summary`;
         try {
             const response = yield fetch(apiUrl, {
                 signal: AbortSignal.timeout(3000),
@@ -32097,6 +32106,9 @@ function addSummary() {
             const markdownSummary = yield response.text();
             // Render the markdown summary using core.summary.addRaw
             yield lib_core.summary.addRaw(markdownSummary).write();
+            if (enterpriseServer) {
+                lib_core.info("Published StepSecurity job summary.");
+            }
             return;
         }
         catch (error) {
