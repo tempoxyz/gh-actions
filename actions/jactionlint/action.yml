@@ -1,0 +1,44 @@
+name: "jactionlint"
+description: "Lint GitHub Actions workflows and composite actions with an attested jactionlint release"
+
+inputs:
+  args:
+    description: "Arguments passed to jactionlint. The default lints the repository with the correctness profile."
+    required: false
+    default: "--color"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install jactionlint
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: | # zizmor: ignore[github-env] INSTALL_DIR is created under RUNNER_TEMP, not derived from user input.
+        set -euo pipefail
+        JACTIONLINT_VERSION="2.7.0"
+        case "$(uname -m)" in
+          x86_64)        ARCH=amd64; SHA256="a86405db17b2dd04c0b431d07da7c4cc3ff49f13f5b3c0f72d732d72af4bee7a" ;;
+          aarch64|arm64) ARCH=arm64; SHA256="a615936cb17f36a9a6472d3a402a0752403b49c5cf18c1820cdbc74012759fa4" ;;
+          *) echo "::error::jactionlint: unsupported architecture $(uname -m)"; exit 1 ;;
+        esac
+        ASSET="jactionlint_${JACTIONLINT_VERSION}_linux_${ARCH}.tar.gz"
+        INSTALL_DIR="${RUNNER_TEMP:?}/jactionlint-bin"
+        mkdir -p "$INSTALL_DIR"
+        bash "$GITHUB_ACTION_PATH/../_shared/download-github-release.sh" "https://github.com/jdx/jactionlint/releases/download/v${JACTIONLINT_VERSION}/${ASSET}" "$INSTALL_DIR/$ASSET" --retry 3
+        echo "${SHA256}  ${INSTALL_DIR}/${ASSET}" | sha256sum --check --strict
+        gh attestation verify "$INSTALL_DIR/$ASSET" \
+          --repo jdx/jactionlint \
+          --signer-workflow jdx/jactionlint/.github/workflows/release.yaml \
+          --source-ref "refs/tags/v${JACTIONLINT_VERSION}"
+        tar -xzf "$INSTALL_DIR/$ASSET" -C "$INSTALL_DIR" jactionlint
+        echo "$INSTALL_DIR" >> "$GITHUB_PATH"
+
+    - name: Lint GitHub Actions workflows
+      shell: bash
+      env:
+        ARGS: ${{ inputs.args }}
+      run: |
+        set -euo pipefail
+        # shellcheck disable=SC2086  # args are intentionally word-split
+        jactionlint --profile correctness $ARGS

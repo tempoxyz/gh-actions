@@ -1,0 +1,18 @@
+profile: correctness
+
+paths:
+  # Vendored shell scripts are reviewed against vendor-manifest.yml.
+  vendor/**:
+    ignore:
+      - shellcheck
+  # These upstream input keys are ignored at runtime by GitHub Actions.
+  vendor/oven-sh/setup-bun/action.yml:
+    ignore:
+      - '^"type" has no effect on the input "no-cache" of an action'
+  vendor/rust-lang/crates-io-auth-action/action.yml:
+    ignore:
+      - '^"type" has no effect on the input "url" of an action'
+  '**/*.{yml,yaml}':
+    ignore:
+      - '^could not parse action metadata in "\./vendor/oven-sh/setup-bun": line [0-9]+: unexpected key "type" for definition of input "no-cache"$'
+      - '^could not parse action metadata in "\./vendor/rust-lang/crates-io-auth-action": line [0-9]+: unexpected key "type" for definition of input "url"$'
