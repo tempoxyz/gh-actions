@@ -114,7 +114,7 @@ test('PowerShell stops after two fresh redirects and cleans up its partial file'
 
 test('reusable workflows use the same retry implementation as the actions', () => {
   const helper = fs.readFileSync(downloader, 'utf8').split('\n').slice(1).join('\n').trimEnd();
-  const workflows = { 'rust-build-binaries': 1, 'rust-clippy': 1, 'rust-typos': 1, 'scan-github-actions': 2 };
+  const workflows = { 'rust-build-binaries': 1, 'rust-clippy': 1, 'rust-typos': 1, 'scan-github-actions': 1 };
   for (const [name, count] of Object.entries(workflows)) {
     const workflow = fs.readFileSync(path.join(__dirname, '../../.github/workflows', `${name}.yml`), 'utf8');
     const functions = [...workflow.matchAll(/^ {10}download_github_release\(\) \(\n([\s\S]*?)^ {10}\)\n/gm)];
