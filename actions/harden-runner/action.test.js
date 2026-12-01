@@ -13,9 +13,8 @@ const { main: postMain } = require("./post.cjs");
 const manifest = fs.readFileSync(path.join(__dirname, "action.yml"), "utf8");
 const workflowsDirectory = path.join(__dirname, "../../.github/workflows");
 const reusableWorkflowPattern =
-  /uses:\s+(?:tempoxyz\/gh-actions\/\.github\/workflows\/([^\s@#]+)@[0-9a-f]{40}|\.\/\.github\/workflows\/([^\s#]+))/g;
-const wrapperPattern =
-  /uses:\s+tempoxyz\/gh-actions\/actions\/secure-runner@[0-9a-f]{40}/;
+  /uses:\s+\$\/\.github\/workflows\/([^\s@#]+)/g;
+const wrapperPattern = /uses:\s+\$\/actions\/secure-runner\s*$/m;
 
 function usesSecureRunner(filename, visited = new Set()) {
   if (visited.has(filename)) return false;
@@ -26,7 +25,7 @@ function usesSecureRunner(filename, visited = new Set()) {
   );
   if (wrapperPattern.test(workflow)) return true;
   return [...workflow.matchAll(reusableWorkflowPattern)].some(
-    (match) => usesSecureRunner(match[1] || match[2], visited),
+    (match) => usesSecureRunner(match[1], visited),
   );
 }
 
@@ -36,8 +35,8 @@ function isEnsureSecureRunnerJob(jobBlock) {
   const uses = [...steps.matchAll(/^\s+(?:- )?uses:\s+(\S+)/gm)].map((m) => m[1]);
   return (
     uses.length > 0 &&
-    uses.some((u) => /^tempoxyz\/gh-actions\/actions\/ensure-secure-runner@[0-9a-f]{40}$/.test(u)) &&
-    uses.every((u) => /^tempoxyz\/gh-actions\/actions\/ensure-secure-runner@[0-9a-f]{40}$/.test(u) || u.startsWith("actions/checkout@"))
+    uses.includes("$/actions/ensure-secure-runner") &&
+    uses.every((u) => u === "$/actions/ensure-secure-runner" || u.startsWith("actions/checkout@"))
   );
 }
 
@@ -494,7 +493,7 @@ test("every repository workflow job uses the production Secure Runner wrapper", 
 
     assert.doesNotMatch(
       workflow,
-      /uses:\s+(?:step-security\/harden-runner|tempoxyz\/gh-actions\/actions\/harden-runner@)/,
+      /uses:\s+(?:step-security\/harden-runner|tempoxyz\/gh-actions\/actions\/harden-runner@|\$\/actions\/harden-runner\b)/,
       `${filename} must use the Secure Runner wrapper`,
     );
     assert.doesNotMatch(workflow, /STEP_SECURITY_STS_(?:DEV|PRD)_URL/);
@@ -505,7 +504,7 @@ test("every repository workflow job uses the production Secure Runner wrapper", 
       const reusableWorkflow = [...jobBlock.matchAll(reusableWorkflowPattern)][0];
       const usesProtectedWorkflow =
         reusableWorkflow &&
-        usesSecureRunner(reusableWorkflow[1] || reusableWorkflow[2]);
+        usesSecureRunner(reusableWorkflow[1]);
       if (!runsOnRunner && !reusableWorkflow) continue;
 
       runnableJobs += 1;
@@ -528,7 +527,7 @@ test("every repository workflow job uses the production Secure Runner wrapper", 
         assert.match(
           steps,
           new RegExp(
-            "^(?:\\s*#[^\\n]*\\n)*\\s*- (?:name:[^\\n]+\\n\\s+)?uses:\\s+tempoxyz/gh-actions/actions/secure-runner@[0-9a-f]{40}[^\\n]*",
+            "^(?:\\s*#[^\\n]*\\n)*\\s*- (?:name:[^\\n]+\\n\\s+)?uses:\\s+\\$/actions/secure-runner(?:\\n|$)",
           ),
           `${filename} must use the Secure Runner wrapper as the first step of every runnable job`,
         );

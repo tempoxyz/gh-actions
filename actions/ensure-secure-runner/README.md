@@ -60,7 +60,8 @@ The job above is the one job that does not need `secure-runner` itself. It passe
 ### Reusable workflows
 
 A job that calls a reusable workflow has no steps of its own. When the call targets a
-workflow in the same repository (`uses: ./.github/workflows/x.yml`) that is included in the
+workflow in the same repository (`uses: $/.github/workflows/x.yml` or
+`uses: ./.github/workflows/x.yml`) that is included in the
 scan, the job is `ok` because that workflow's jobs are checked individually. A call to a
 workflow in another repository is `reusable`: it does not fail, since the called workflow's
 jobs can only be inspected where it is defined, but it is listed in the step summary so the

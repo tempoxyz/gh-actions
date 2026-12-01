@@ -51,12 +51,12 @@ jobs:
       id-token: write
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # main
         with:
           persist-credentials: false
-      - uses: tempoxyz/gh-actions/vendor/dtolnay/rust-toolchain@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+      - uses: $/vendor/dtolnay/rust-toolchain
         with:
           toolchain: ${{ inputs.rust-toolchain }}
 
@@ -200,7 +200,7 @@ jobs:
       - name: Fetch GitHub token via STS
         if: steps.changes.outputs.changed == 'true'
         id: sts
-        uses: tempoxyz/gh-actions/actions/github-sts@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/github-sts
         with:
           policy: cargo-update-pr
 
@@ -210,7 +210,7 @@ jobs:
       # in the PR body.
       - name: Create Pull Request
         if: steps.changes.outputs.changed == 'true'
-        uses: tempoxyz/gh-actions/actions/create-pull-request@df5b18a2b274a1a4b57981cbf7749709434250b2 # 2026-11-02T08-25-40Z-df5b18a2
+        uses: $/actions/create-pull-request
         with:
           token: ${{ steps.sts.outputs.token }}
           branch: ${{ env.BRANCH }}

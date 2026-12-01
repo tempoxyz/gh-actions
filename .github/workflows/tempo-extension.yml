@@ -110,7 +110,7 @@ jobs:
       matrix: ${{ steps.matrix.outputs.json }}
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - name: Validate inputs and resolve the build matrix
         id: matrix
@@ -170,7 +170,7 @@ jobs:
       EXTENSION_VERSION: ${{ inputs.version }}
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # main
         with:
@@ -228,7 +228,7 @@ jobs:
 
       - name: Generate SBOM (SPDX-JSON)
         if: inputs.publish
-        uses: tempoxyz/gh-actions/vendor/anchore/sbom-action@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/vendor/anchore/sbom-action
         with:
           file: ${{ env.EXTENSION_OUTPUT }}
           format: spdx-json
@@ -251,7 +251,7 @@ jobs:
 
       - name: Install cosign
         if: inputs.publish
-        uses: tempoxyz/gh-actions/vendor/sigstore/cosign-installer@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/vendor/sigstore/cosign-installer
 
       - name: Sign binary with cosign (keyless)
         if: inputs.publish
@@ -284,7 +284,7 @@ jobs:
       VERSION: ${{ inputs.version }}
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # main
         with:
@@ -362,7 +362,7 @@ jobs:
       # Mint the token only after the slow signer build so its lifetime covers just the upload.
       - name: Fetch R2 token
         id: cloudflare-sts
-        uses: tempoxyz/gh-actions/actions/cloudflare-sts@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/cloudflare-sts
         with:
           account: ${{ inputs.cloudflare-sts-account }}
           policy: ${{ inputs.cloudflare-sts-policy }}

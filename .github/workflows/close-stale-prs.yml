@@ -10,7 +10,7 @@ permissions: {}
 jobs:
   stale:
     if: ${{ github.event_name != 'schedule' || github.repository == 'tempoxyz/gh-actions' }}
-    uses: ./.github/workflows/stale.yml # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+    uses: $/.github/workflows/stale.yml
     permissions:
       actions: write
       id-token: write

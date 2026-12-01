@@ -14,10 +14,7 @@
 org: tempoxyz/gh-actions
 vendor_dir: vendor
 # Nested `uses:` lines pointing at these owners are left in place; the org policy allows them.
-# Every other nested third-party reference is rewritten to a pinned reference into this
-# repository. Keep self_sha and self_tag in sync with the latest published tag.
-self_sha: 68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71
-self_tag: 2026-10-20T04-40-18Z-68a1e464
+# Nested references to vendored dependencies use $/ paths at the same commit.
 allowed_upstreams:
   - actions/
   - github/

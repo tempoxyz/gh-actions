@@ -46,9 +46,6 @@ export function loadManifest(path = MANIFEST_PATH) {
   m.default_exclude ??= [];
   m.allowed_upstreams ??= [];
   m.actions ??= [];
-  if (!/^[0-9a-f]{40}$/.test(m.self_sha ?? "") || !m.self_tag) {
-    throw new VendorError(`${path}: self_sha and self_tag must identify a published commit`);
-  }
   for (const a of m.actions) {
     if (!/^[\w.-]+\/[\w.-]+$/.test(a.name ?? "")) throw new VendorError(`manifest entry with bad name: ${JSON.stringify(a.name)}`);
     if (!/^[0-9a-f]{40}$/.test(a.sha ?? "")) throw new VendorError(`${a.name}: sha must be a full 40-hex commit`);
@@ -219,34 +216,51 @@ export function applySecurityPatches(dest, entry, base = ROOT) {
 }
 
 // ---------- nested `uses:` rewriting ----------
-const USES_RE = /^(\s*-?\s*uses:\s*)(["']?)([^\s"'#]+)\2(\s*(?:#.*)?)$/gm;
-export function rewriteUsesText(text, { org, allowedUpstreams, vendored, pinNested, selfSha, selfTag }) {
+const USES_RE = /^(\s*-?\s*uses:\s*)(["']?)([^\s"'#]+)\2(\s*(?:#.*)?)$/;
+
+// The YAML keys identify real steps, excluding examples inside descriptions and scripts.
+function usesStepLines(text) {
+  return yqJsonFromString(text, '[.runs.steps[] | select(has("uses")) | .uses | key | line]');
+}
+
+export function rewriteUsesText(text, { org, vendorDir, name, allowedUpstreams, vendored, pinNested }) {
   const missing = new Set(), unpinned = new Set(), changes = [];
-  const out = text.replace(USES_RE, (m, lead, q, target, tail) => {
-    if (/^(\.\/|docker:\/\/)/.test(target) || target.startsWith(`${org}/`)) return m;
-    const at = target.indexOf("@");
-    const path = at === -1 ? target : target.slice(0, at), ref = at === -1 ? "" : target.slice(at + 1);
-    if (allowedUpstreams.some((p) => path.startsWith(p))) {
-      const pin = pinNested[target];
-      if (!pin && /^[0-9a-f]{40}$/.test(ref)) return m;
-      if (!pin) { unpinned.add(target); return m; }
-      changes.push(`${target} -> ${path}@${pin}`);
-      return `${lead}${path}@${pin} # ${target}`;
-    }
-    const repo = path.split("/").slice(0, 2).join("/");
-    if (!vendored.has(repo)) { missing.add(target); return m; }
-    const pinned = `${org}/vendor/${path}@${selfSha}`;
-    changes.push(`${target} -> ${pinned}`);
-    return `${lead}${pinned} # ${selfTag}`;
-  });
-  return { text: out, missing: [...missing], unpinned: [...unpinned], changes };
+  const lines = text.split("\n");
+  for (const line of usesStepLines(text)) {
+    lines[line - 1] = lines[line - 1].replace(USES_RE, (m, lead, quote, target, tail) => {
+      if (/^(\.\/|docker:\/\/)/.test(target) || target.startsWith(`${org}/`)) return m;
+      if (target.startsWith("$/")) {
+        const local = `$/${vendorDir}/${name}/${target.slice(2)}`;
+        changes.push(`${target} -> ${local}`);
+        return `${lead}${quote}${local}${quote}${tail}`;
+      }
+      const at = target.indexOf("@");
+      const path = at === -1 ? target : target.slice(0, at), ref = at === -1 ? "" : target.slice(at + 1);
+      if (allowedUpstreams.some((p) => path.startsWith(p))) {
+        const pin = pinNested[target];
+        if (!pin && /^[0-9a-f]{40}$/.test(ref)) return m;
+        if (!pin) { unpinned.add(target); return m; }
+        changes.push(`${target} -> ${path}@${pin}`);
+        return `${lead}${path}@${pin} # ${target}`;
+      }
+      const repo = path.split("/").slice(0, 2).join("/");
+      if (!vendored.has(repo)) { missing.add(target); return m; }
+      const local = `$/${vendorDir}/${path}`;
+      changes.push(`${target} -> ${local}`);
+      return `${lead}${local}`;
+    });
+  }
+  return { text: lines.join("\n"), missing: [...missing], unpinned: [...unpinned], changes };
 }
 export function rewriteUsesInTree(dest, entry, manifest) {
   const vendored = new Set(manifest.actions.map((a) => a.name));
   const all = { missing: [], unpinned: [], changes: [] };
   for (const rel of walk(dest).filter((p) => /(^|\/)action\.ya?ml$/.test(p))) {
     const file = join(dest, rel);
-    const r = rewriteUsesText(readFileSync(file, "utf8"), { org: manifest.org, allowedUpstreams: manifest.allowed_upstreams, vendored, pinNested: entry.pin_nested, selfSha: manifest.self_sha, selfTag: manifest.self_tag });
+    const r = rewriteUsesText(readFileSync(file, "utf8"), {
+      org: manifest.org, vendorDir: manifest.vendor_dir, name: entry.name,
+      allowedUpstreams: manifest.allowed_upstreams, vendored, pinNested: entry.pin_nested,
+    });
     if (r.changes.length) writeFileSync(file, r.text);
     all.missing.push(...r.missing.map((t) => `${rel}: ${t}`)); all.unpinned.push(...r.unpinned.map((t) => `${rel}: ${t}`)); all.changes.push(...r.changes);
   }
@@ -257,7 +271,12 @@ export function rewriteUsesInTree(dest, entry, manifest) {
 export function collectNestedUses(dest) {
   const found = [];
   for (const rel of walk(dest).filter((p) => /(^|\/)action\.ya?ml$/.test(p) && !p.startsWith(".github/"))) {
-    for (const m of readFileSync(join(dest, rel), "utf8").matchAll(USES_RE)) found.push({ file: rel, target: m[3] });
+    const text = readFileSync(join(dest, rel), "utf8");
+    const lines = text.split("\n");
+    for (const line of usesStepLines(text)) {
+      const uses = USES_RE.exec(lines[line - 1]);
+      if (uses) found.push({ file: rel, target: uses[3] });
+    }
   }
   return found;
 }
@@ -338,6 +357,7 @@ export function analyzeTree(dest, { subPaths = [] } = {}) {
       kind ??= "composite";
       for (const step of runs.steps ?? []) {
         if (step.uses?.startsWith("./")) addRef(dir + step.uses.slice(2));
+        if (step.uses?.startsWith("$/")) addRef(step.uses.slice(2));
         // every string in the step counts: run bodies, env values (PYTHONPATH etc.), with: inputs, working-directory
         const text = JSON.stringify(step).replace(/\\"/g, '"');
         for (const m of text.matchAll(/(?:\$\{\{\s*github\.action_path\s*\}\}|\$\{?GITHUB_ACTION_PATH\}?|\$\{process\.env\.GITHUB_ACTION_PATH\})\/([A-Za-z0-9_.][A-Za-z0-9_./-]*)/g)) addRef(m[1]);
