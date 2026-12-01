@@ -47,6 +47,20 @@ test("usesMatches ignores the ref unless the accepted entry pins one", () => {
   assert.equal(usesMatches("", DEFAULT_ACTIONS), false);
 });
 
+test("self-repository action references resolve only within the scanned repository", async () => {
+  const repository = "tempoxyz/gh-actions";
+  const content = workflow(
+    job("secure", ["uses: $/actions/secure-runner"]) +
+    job("checker", ["uses: $/actions/ensure-secure-runner"]),
+  );
+  assert.deepEqual(await statuses(content, { repository }), { secure: "ok", checker: "checker" });
+  assert.deepEqual(await statuses(content, { repository: "other-org/other-repo" }), {
+    secure: "missing", checker: "missing",
+  });
+  assert.equal(usesMatches("$/actions/secure-runner@main", DEFAULT_ACTIONS, repository), false);
+  assert.equal(usesMatches("$/actions/secure-runner", [SECURE], repository), false);
+});
+
 test("a job whose first step is secure-runner passes", async () => {
   const content = workflow(job("build", [`uses: ${SECURE}`, "uses: actions/checkout@v4", "run: make"]));
   const { findings } = await checkWorkflow({ name: "w.yml", content });
@@ -95,7 +109,7 @@ test("reusable workflow calls are ok when resolved in the same scan and otherwis
   assert.match(report.findings[0].detail, /checked in the repository that defines that workflow/);
   assert.match(formatSummary(report), /### Reusable workflow calls not checked here/);
 
-  const caller = workflow("  lint:\n    uses: ./.github/workflows/lint.yml\n");
+  const caller = workflow("  lint:\n    uses: ./.github/workflows/lint.yml\n  self:\n    uses: $/.github/workflows/lint.yml\n");
   const callee = workflow(job("clippy", [`uses: ${SECURE}`]));
   const both = await checkWorkflows([
     { name: ".github/workflows/ci.yml", content: caller },
@@ -103,6 +117,7 @@ test("reusable workflow calls are ok when resolved in the same scan and otherwis
   ]);
   assert.equal(both.ok, true, JSON.stringify(both.violations));
   assert.equal(both.findings[0].status, "ok");
+  assert.equal(both.findings[1].status, "ok");
   assert.match(both.findings[0].detail, /checked in this scan/);
 
   const alone = await checkWorkflows([{ name: ".github/workflows/ci.yml", content: caller }]);
@@ -215,7 +230,7 @@ test("every job in this repository's own workflows starts with secure-runner", a
     content: readFileSync(join(repoRoot, name), "utf8"),
   }));
   assert.ok(files.length > 0);
-  const report = await checkWorkflows(files);
+  const report = await checkWorkflows(files, { repository: "tempoxyz/gh-actions" });
   assert.deepEqual(report.violations, []);
   assert.ok(report.findings.some((f) => f.status === "ok"));
 });
@@ -292,7 +307,7 @@ test("action.yml wires the inputs main.mjs reads and the outputs it writes", () 
 test("the reusable scanner relies on the accepted-action default", () => {
   const scanner = readFileSync(join(repoRoot, ".github", "workflows", "scan-github-actions.yml"), "utf8");
   const checker = scanner.match(/- name: Ensure every job starts with secure-runner\n([\s\S]*?)(?=\n      - name:)/)?.[1] ?? "";
-  assert.match(checker, /uses: tempoxyz\/gh-actions\/actions\/ensure-secure-runner@[0-9a-f]{40}/);
+  assert.match(checker, /uses: \$\/actions\/ensure-secure-runner$/m);
   assert.doesNotMatch(checker, /^\s+actions:/m, "the reusable scanner must not narrow accepted action references");
   assert.ok(checker.includes("fail-on-violation: ${{ inputs.secure-runner-fail-on-violation }}"));
   assert.doesNotMatch(checker, /continue-on-error:/, "only violations, not checker setup failures, may be non-blocking");

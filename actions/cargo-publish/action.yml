@@ -78,7 +78,7 @@ runs:
     - name: Authenticate with crates.io
       id: auth
       if: inputs.dry-run != 'true' && steps.plan.outputs.packages != ''
-      uses: tempoxyz/gh-actions/vendor/rust-lang/crates-io-auth-action@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+      uses: $/vendor/rust-lang/crates-io-auth-action
 
     - name: Record token issue time
       id: issued

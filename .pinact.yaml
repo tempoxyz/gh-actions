@@ -32,18 +32,3 @@ rules:
   - ignore: true
     conditions:
       - expr: ActionName == "actions/cache" && ActionVersion == "3edfce9056124e459a23f683a21433670d47daca"
-  # The latest published repository commit is intentionally inside the cooldown.
-  - min_age: 0
-    conditions:
-      - expr: ActionName matches "^tempoxyz/gh-actions(/|$)" && ActionVersion == "392079a54ac0240e1b21417eca38b7c0a50bf55d"
-  - min_age: 0
-    conditions:
-      - expr: ActionName == "tempoxyz/gh-actions/actions/secure-runner" && ActionVersion == "d3efa0f3c3121a949e342d9a52240f988fbfd4ee"
-  # changesets-release pins the commit that added npm-publish (#389), inside the cooldown.
-  - min_age: 0
-    conditions:
-      - expr: ActionName matches "^tempoxyz/gh-actions/actions/(npm-publish|create-pull-request)$" && ActionVersion == "df5b18a2b274a1a4b57981cbf7749709434250b2"
-  # dependency-scan pins the osv-scanner-action commit that retries SLSA verification (#408), inside the cooldown.
-  - min_age: 0
-    conditions:
-      - expr: ActionName == "tempoxyz/gh-actions/actions/osv-scanner-action" && ActionVersion == "4579c1c4cf56ce39de511c6081ae7320bd0de3f8"

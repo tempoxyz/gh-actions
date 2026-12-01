@@ -37,7 +37,7 @@ function parseArgs(argv) {
   return o;
 }
 
-export function planEntry(name, ref, { label, paths = [], notes = "" } = {}) {
+export function planEntry(name, ref, { label, paths = [], notes = "", refresh = false } = {}, manifest = loadManifest()) {
   const remote = lsRemoteAll(name);
   const r = resolveRef(name, ref, remote);
   const entry = { name, ref: label ?? r.label, ref_type: label && /^[0-9a-f]{40}$/.test(ref) ? (r.ref_type === "commit" ? "commit" : r.ref_type) : r.ref_type, sha: r.sha, exclude: [], keep: [], pin_nested: {}, notes: "" };
@@ -48,8 +48,8 @@ export function planEntry(name, ref, { label, paths = [], notes = "" } = {}) {
     fetchUpstream({ ...entry, ref_type: "commit" }, tmp, { verify: false });
     const a = analyzeTree(tmp, { subPaths: paths });
     entry.exclude = a.exclude; entry.keep = a.keep;
-    const nested = collectNestedUses(tmp);
-    const deps = [], pins = {};
+    const nested = refresh ? [] : collectNestedUses(tmp, entry, manifest);
+    const deps = [];
     for (const { target } of nested) {
       if (/^(\.\/|\$\/|docker:\/\/)/.test(target)) continue;
       const at = target.indexOf("@"); const path = at === -1 ? target : target.slice(0, at); const tref = at === -1 ? "" : target.slice(at + 1);
@@ -79,7 +79,7 @@ export function addAction(spec, opts, depth = 0) {
   const [name, ref] = spec.split("@");
   let manifest = loadManifest();
   if (manifest.actions.some((a) => a.name === name)) { console.log(`${name}: already in ${MANIFEST_FILE}, skipping`); return null; }
-  const { entry, deps } = planEntry(name, ref, opts);
+  const { entry, deps } = planEntry(name, ref, opts, manifest);
   // nested third-party actions must be vendored; nested GitHub-authored actions must be SHA-pinned
   for (const d of deps) {
     const allowed = manifest.allowed_upstreams.some((p) => d.path.startsWith(p));
@@ -116,7 +116,7 @@ export function refreshAction(name, opts) {
   if (!cur) throw new VendorError(`${name} is not in ${MANIFEST_FILE}`);
   const paths = (cur.keep ?? []).filter((k) => k.endsWith("/") && !k.includes("*")).map((k) => k.slice(0, -1));
   const manual = ((cur.notes ?? "").match(/(?:Nested dependency of [^.]+\.|Also a nested dependency[^.]*\.|Manual:.*)/g) ?? []).join(" ");
-  const { entry } = planEntry(name, cur.sha, { label: cur.ref, paths, notes: manual });
+  const { entry } = planEntry(name, cur.sha, { label: cur.ref, paths, notes: manual, refresh: true }, manifest);
   entry.ref_type = cur.ref_type; entry.pin_nested = cur.pin_nested ?? {};
   // Reviewed security patches and package transforms are human decisions the analysis cannot
   // rediscover; dropping them would silently re-vendor the unpatched upstream tree.

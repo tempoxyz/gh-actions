@@ -51,16 +51,20 @@ export function parseList(value) {
 
 // Does a step's `uses:` value refer to one of the accepted actions? Entries without an `@ref`
 // match any ref of that action; entries with one require that exact ref.
-export function usesMatches(uses, accepted) {
+export function usesMatches(uses, accepted, repository) {
   const target = (uses ?? "").trim();
   if (!target) return false;
+  const self = target.startsWith("$/");
+  if (self && target.includes("@")) return false;
+  const at = target.indexOf("@");
+  const path = at === -1 ? target : target.slice(0, at);
+  const qualified = self && repository ? `${repository}/${path.slice(2)}` : path;
   for (const entry of accepted) {
     if (entry.includes("@")) {
       if (target === entry) return true;
       continue;
     }
-    const at = target.indexOf("@");
-    if ((at === -1 ? target : target.slice(0, at)) === entry) return true;
+    if (path === entry || qualified === entry) return true;
   }
   return false;
 }
@@ -107,23 +111,24 @@ function describeStep(step) {
 }
 
 // A reusable-workflow call has no steps of its own. When it calls a workflow in this repository
-// (`./.github/workflows/x.yml`) that is part of the same scan it is "ok", because that
+// (`$/` or `./`) that is part of the same scan it is "ok", because that
 // workflow's jobs are checked individually. Otherwise it is "reusable": allowed, since the
 // called workflow's jobs are checked in the repository that defines it, but reported so the
 // gap in coverage is visible.
 function normalizeLocalRef(ref) {
+  if (ref.startsWith("$/")) return ref.includes("@") ? null : ref.slice(2);
   const path = ref.replace(/@.*$/, "");
   return path.startsWith("./") ? path.slice(2) : null;
 }
 
 // A job consisting solely of checkout step(s) and the ensure-secure-runner action.
-export function isCheckerJob(steps) {
+export function isCheckerJob(steps, repository) {
   if (!steps.length) return false;
   let self = false;
   for (const step of steps) {
     const uses = step.uses ? scalarText(step.uses) : "";
     if (!uses) return false;
-    if (usesMatches(uses, SELF_ACTIONS)) self = true;
+    if (usesMatches(uses, SELF_ACTIONS, repository)) self = true;
     else if (!usesMatches(uses, CHECKOUT_ACTIONS)) return false;
   }
   return self;
@@ -133,7 +138,7 @@ export function isCheckerJob(steps) {
 // { workflow, job, line, status, detail, uses? }.
 //   actions: accepted `uses:` targets
 //   scanned: Set of workflow paths (relative to the repository root) included in this scan
-export async function checkWorkflow({ name, content }, { actions = DEFAULT_ACTIONS, scanned = new Set([name]) } = {}) {
+export async function checkWorkflow({ name, content }, { actions = DEFAULT_ACTIONS, repository, scanned = new Set([name]) } = {}) {
   const findings = [];
   const finding = (f) => findings.push({ workflow: name, ...f });
 
@@ -195,8 +200,8 @@ export async function checkWorkflow({ name, content }, { actions = DEFAULT_ACTIO
     }
 
     const steps = job.steps ?? [];
-    const index = steps.findIndex((s) => s.uses && usesMatches(scalarText(s.uses), actions));
-    if (index === -1 && isCheckerJob(steps)) {
+    const index = steps.findIndex((s) => s.uses && usesMatches(scalarText(s.uses), actions, repository));
+    if (index === -1 && isCheckerJob(steps, repository)) {
       finding({ job: id, line: jobLine, status: "checker", detail: "runs only checkout and ensure-secure-runner" });
       continue;
     }

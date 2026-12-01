@@ -95,7 +95,7 @@ jobs:
       call_id: ${{ steps.inputs.outputs.call_id }}
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # main
         with:
@@ -163,7 +163,7 @@ jobs:
         working-directory: source
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - name: Check out resolved source
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # main
@@ -208,10 +208,10 @@ jobs:
 
       - name: Set up Depot
         if: matrix.backend == 'depot'
-        uses: tempoxyz/gh-actions/vendor/depot/setup-action@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/vendor/depot/setup-action
 
       - name: Log in to toolchain registry
-        uses: tempoxyz/gh-actions/vendor/docker/login-action@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/vendor/docker/login-action
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -239,7 +239,7 @@ jobs:
       - name: Authorize private dependency fetch
         if: inputs.github-sts-policy != ''
         id: sts
-        uses: tempoxyz/gh-actions/actions/github-sts@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/github-sts
         with:
           scope: ${{ inputs.github-sts-scope }}
           policy: ${{ inputs.github-sts-policy }}
@@ -310,7 +310,7 @@ jobs:
       pcr2: ${{ steps.compare.outputs.pcr2 }}
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - name: Download Depot EIF
         if: ${{ !cancelled() }}
@@ -328,7 +328,7 @@ jobs:
 
       - name: Log in to toolchain registry
         if: ${{ !cancelled() }}
-        uses: tempoxyz/gh-actions/vendor/docker/login-action@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/vendor/docker/login-action
         with:
           registry: ghcr.io
           username: ${{ github.actor }}

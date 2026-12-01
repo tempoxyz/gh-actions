@@ -188,6 +188,10 @@ uses: tempoxyz/gh-actions/actions/setup-rust-build@<commit-sha> # 2026-09-21T18-
 
 The SHA is the immutable reference; the timestamp comment records the reviewed, tagged release.
 
+Within this repository, use `$/` for actions and reusable workflows. These
+references resolve to the same commit as the calling action or workflow.
+Use GitHub Actions runner 2.338.2 or newer for nested composite references.
+
 ## Reusable Workflows
 
 | Workflow | Description | Source |

@@ -58,7 +58,7 @@ jobs:
       binaries: ${{ steps.binaries.outputs.json }}
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - name: Resolve binary matrix
         id: binaries
@@ -91,14 +91,14 @@ jobs:
         binary: ${{ fromJSON(needs.resolve.outputs.binaries) }}
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # main
         with:
           persist-credentials: false
           submodules: ${{ inputs.checkout-submodules }}
       - name: Install Rust toolchain
-        uses: tempoxyz/gh-actions/vendor/dtolnay/rust-toolchain@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/vendor/dtolnay/rust-toolchain
         with:
           toolchain: ${{ inputs.rust-toolchain }}
       - name: Install mold linker
@@ -159,7 +159,7 @@ jobs:
           fi
           mold --version
       - name: Enable sccache
-        uses: tempoxyz/gh-actions/vendor/mozilla-actions/sccache-action@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/vendor/mozilla-actions/sccache-action
       - name: Build
         env:
           BINARY: ${{ matrix.binary }}

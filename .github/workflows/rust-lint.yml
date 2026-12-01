@@ -84,7 +84,7 @@ permissions:
 jobs:
   clippy:
     if: ${{ inputs.run-clippy }}
-    uses: ./.github/workflows/rust-clippy.yml # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+    uses: $/.github/workflows/rust-clippy.yml
     permissions:
       id-token: write
       contents: read
@@ -97,7 +97,7 @@ jobs:
 
   fmt:
     if: ${{ inputs.run-fmt }}
-    uses: ./.github/workflows/rust-fmt.yml # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+    uses: $/.github/workflows/rust-fmt.yml
     permissions:
       id-token: write
       contents: read
@@ -109,7 +109,7 @@ jobs:
 
   typos:
     if: ${{ inputs.run-typos }}
-    uses: ./.github/workflows/rust-typos.yml # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+    uses: $/.github/workflows/rust-typos.yml
     permissions:
       id-token: write
       contents: read
@@ -119,7 +119,7 @@ jobs:
 
   deny:
     if: ${{ inputs.run-deny }}
-    uses: ./.github/workflows/rust-deny.yml # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+    uses: $/.github/workflows/rust-deny.yml
     permissions:
       id-token: write
       contents: read
@@ -143,10 +143,10 @@ jobs:
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - name: Decide whether the needed jobs succeeded or failed
-        uses: tempoxyz/gh-actions/actions/check-needs@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/check-needs
         with:
           jobs: ${{ toJSON(needs) }}
           allowed-skips: >-

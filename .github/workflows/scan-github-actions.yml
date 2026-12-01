@@ -81,7 +81,7 @@ jobs:
       contents: read
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - name: Checkout repository
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # main
@@ -90,7 +90,7 @@ jobs:
 
       - name: Ensure every job starts with secure-runner
         if: ${{ inputs.ensure-secure-runner }}
-        uses: tempoxyz/gh-actions/actions/ensure-secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/ensure-secure-runner
         with:
           fail-on-violation: ${{ inputs.secure-runner-fail-on-violation }}
 
@@ -121,8 +121,6 @@ jobs:
 
       # pinact is installed from its GitHub release and verified against the release checksums,
       # the same way actions/setup-pinact does it (test.yml keeps the two versions identical).
-      # The composite cannot be used from here: a reusable workflow would have to check this
-      # repository out into the caller's workspace, and the scanners below would then scan it.
       - name: Install pinact
         if: ${{ inputs.pinact }}
         env:
@@ -204,7 +202,7 @@ jobs:
 
       - name: Scan GitHub Actions
         if: ${{ !cancelled() }}
-        uses: tempoxyz/gh-actions/vendor/zizmorcore/zizmor-action@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/vendor/zizmorcore/zizmor-action
         with:
           inputs: ${{ inputs.paths }}
           persona: regular

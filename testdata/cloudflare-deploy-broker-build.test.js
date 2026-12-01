@@ -528,12 +528,12 @@ test("Docker STS issues the token after build-command, right before the image bu
   assert.ok(STEP_NAMES.indexOf("Build application") < order[0], "after build-command");
   assert.deepEqual(order, [order[0], order[0] + 1, order[0] + 2]);
   const sts = trimmed(STS_STEP);
-  assert.ok(sts.includes("uses: tempoxyz/gh-actions/actions/docker-sts@975fa4e713436bd016338fe21e903e362ceb4a8c # 2026-11-28T19-14-36Z-975fa4e7"));
+  assert.ok(sts.includes("uses: $/actions/docker-sts"));
   assert.ok(sts.includes("id: docker-sts"));
   assert.ok(sts.includes("policy: ${{ inputs.docker-sts-policy }}"));
   assert.ok(sts.includes("ttl: 60m"));
   const login = trimmed(STS_LOGIN_STEP);
-  assert.ok(login.some(line => /^uses: tempoxyz\/gh-actions\/vendor\/docker\/login-action@[0-9a-f]{40} # \S+$/.test(line)));
+  assert.ok(login.includes("uses: $/vendor/docker/login-action"));
   assert.ok(login.includes("username: tempoxyz"));
   assert.ok(login.includes("password: ${{ steps.docker-sts.outputs.token }}"));
   const stsOnly = "${{ !inputs.check-only && inputs.publish-container-image && inputs.docker-sts-policy != '' }}";

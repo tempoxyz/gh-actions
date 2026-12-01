@@ -60,22 +60,27 @@ export function findUpdate(entry) {
 }
 
 export function applyUpdate(entry, update, manifest) {
-  sh("yq", ["-i", `(.actions[] | select(.name == "${entry.name}") | .ref) = "${update.ref}" | (.actions[] | select(.name == "${entry.name}") | .sha) = "${update.sha}"`, MANIFEST_PATH]);
-  const fresh = loadManifest();
-  const e = fresh.actions.find((a) => a.name === entry.name);
+  const selector = `.actions[] | select(.name == ${JSON.stringify(entry.name)})`;
+  const updates = [
+    `(${selector} | .ref) = ${JSON.stringify(update.ref)}`,
+    `(${selector} | .sha) = ${JSON.stringify(update.sha)}`,
+  ];
   // nested GitHub-authored refs pinned by tag need a recorded commit; resolve any new ones
+  const pins = new Set(Object.keys(entry.pin_nested));
   const tmp = sh("mktemp", ["-d"]).trim();
   try {
-    fetchUpstream({ ...e, ref_type: "commit" }, tmp, { verify: false });
-    for (const { target } of collectNestedUses(tmp)) {
+    fetchUpstream({ ...entry, ref: update.ref, sha: update.sha, ref_type: "commit" }, tmp, { verify: false });
+    for (const { target } of collectNestedUses(tmp, entry, manifest)) {
       const at = target.indexOf("@"); if (at === -1) continue;
       const path = target.slice(0, at), ref = target.slice(at + 1);
-      if (!fresh.allowed_upstreams.some((p) => path.startsWith(p)) || /^[0-9a-f]{40}$/.test(ref) || e.pin_nested[target]) continue;
+      if (!manifest.allowed_upstreams.some((p) => path.startsWith(p)) || /^[0-9a-f]{40}$/.test(ref) || pins.has(target)) continue;
       const repo = path.split("/").slice(0, 2).join("/");
       const r = resolveRef(repo, ref);
-      sh("yq", ["-i", `(.actions[] | select(.name == "${entry.name}") | .pin_nested["${target}"]) = "${r.sha}"`, MANIFEST_PATH]);
+      updates.push(`(${selector} | .pin_nested[${JSON.stringify(target)}]) = "${r.sha}"`);
+      pins.add(target);
     }
   } finally { spawnSync("rm", ["-rf", tmp]); }
+  sh("yq", ["-i", updates.join(" | "), MANIFEST_PATH]);
   const final = loadManifest();
   formatManifest(MANIFEST_PATH);
   return syncEntry(final.actions.find((a) => a.name === entry.name), final, dirname(MANIFEST_PATH));

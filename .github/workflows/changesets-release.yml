@@ -120,7 +120,7 @@ jobs:
       has-changesets: ${{ steps.detect.outputs.has-changesets }}
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # main
         with:
@@ -145,11 +145,11 @@ jobs:
 
       - name: Set up pnpm
         if: steps.detect.outputs.has-changesets == 'true' && hashFiles('pnpm-lock.yaml') != ''
-        uses: tempoxyz/gh-actions/vendor/pnpm/action-setup@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/vendor/pnpm/action-setup
 
       - name: Set up bun
         if: steps.detect.outputs.has-changesets == 'true' && (inputs.package-manager == 'bun' || hashFiles('bun.lock', 'bun.lockb') != '')
-        uses: tempoxyz/gh-actions/vendor/oven-sh/setup-bun@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/vendor/oven-sh/setup-bun
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: steps.detect.outputs.has-changesets == 'true'
@@ -201,7 +201,7 @@ jobs:
       id-token: write
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # main
         with:
@@ -277,13 +277,13 @@ jobs:
 
       - name: Fetch GitHub token via STS
         id: sts
-        uses: tempoxyz/gh-actions/actions/github-sts@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/github-sts
         with:
           policy: ${{ inputs.sts-policy }}
           ttl: 10m
 
       - name: Open or update the version pull request
-        uses: tempoxyz/gh-actions/actions/create-pull-request@df5b18a2b274a1a4b57981cbf7749709434250b2 # 2026-11-02T08-25-40Z-df5b18a2
+        uses: $/actions/create-pull-request
         with:
           token: ${{ steps.sts.outputs.token }}
           branch: changeset-release/${{ github.ref_name }}
@@ -306,7 +306,7 @@ jobs:
       packages: ${{ steps.pack.outputs.packages }}
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # main
         with:
@@ -314,11 +314,11 @@ jobs:
 
       - name: Set up pnpm
         if: hashFiles('pnpm-lock.yaml') != ''
-        uses: tempoxyz/gh-actions/vendor/pnpm/action-setup@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/vendor/pnpm/action-setup
 
       - name: Set up bun
         if: inputs.package-manager == 'bun' || hashFiles('bun.lock', 'bun.lockb') != ''
-        uses: tempoxyz/gh-actions/vendor/oven-sh/setup-bun@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/vendor/oven-sh/setup-bun
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -337,7 +337,7 @@ jobs:
 
       - name: Pack unpublished versions
         id: pack
-        uses: tempoxyz/gh-actions/actions/npm-publish@df5b18a2b274a1a4b57981cbf7749709434250b2 # 2026-11-02T08-25-40Z-df5b18a2
+        uses: $/actions/npm-publish
         with:
           mode: pack
           packages: ${{ inputs.packages }}
@@ -374,7 +374,7 @@ jobs:
       resumable: ${{ steps.publish.outputs.resumable }}
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -393,7 +393,7 @@ jobs:
 
       - name: Publish to npm
         id: publish
-        uses: tempoxyz/gh-actions/actions/npm-publish@df5b18a2b274a1a4b57981cbf7749709434250b2 # 2026-11-02T08-25-40Z-df5b18a2
+        uses: $/actions/npm-publish
         with:
           mode: publish
           pack-directory: ${{ runner.temp }}/npm-pack
@@ -416,7 +416,7 @@ jobs:
       id-token: write
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # main
         with:
@@ -424,7 +424,7 @@ jobs:
 
       - name: Fetch GitHub token via STS
         id: sts
-        uses: tempoxyz/gh-actions/actions/github-sts@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/github-sts
         with:
           policy: ${{ inputs.sts-policy }}
           ttl: 10m

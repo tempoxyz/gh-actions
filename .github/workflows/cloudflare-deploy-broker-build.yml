@@ -185,7 +185,7 @@ jobs:
       unattested-artifact-id: ${{ steps.upload-unattested.outputs.artifact-id }}
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@35019557465e3c38ee3468be171771fd73577584 # 2026-10-20T06-22-38Z-35019557
+        uses: $/actions/secure-runner
 
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -381,7 +381,7 @@ jobs:
       - name: Fetch a read token for the private submodule
         id: private-submodule-token
         if: ${{ inputs.private-submodule != '' }}
-        uses: tempoxyz/gh-actions/actions/github-sts@35019557465e3c38ee3468be171771fd73577584 # 2026-10-20T06-22-38Z-35019557
+        uses: $/actions/github-sts
         with:
           scope: ${{ steps.private-submodule.outputs.scope }}
           policy: ${{ inputs.private-submodule-sts-policy }}
@@ -540,14 +540,14 @@ jobs:
           fi
 
       - if: ${{ steps.validate.outputs.package-manager == 'pnpm' }}
-        uses: tempoxyz/gh-actions/vendor/pnpm/action-setup@35019557465e3c38ee3468be171771fd73577584 # 2026-10-20T06-22-38Z-35019557
+        uses: $/vendor/pnpm/action-setup
         with:
           package_json_file: ${{ inputs.install-directory || inputs.working-directory }}/package.json
 
       # The version comes from packageManager, validated above. no-cache keeps
       # the Bun executable out of the repository-writable Actions cache.
       - if: ${{ steps.validate.outputs.package-manager == 'bun' }}
-        uses: tempoxyz/gh-actions/vendor/oven-sh/setup-bun@35019557465e3c38ee3468be171771fd73577584 # 2026-10-20T06-22-38Z-35019557
+        uses: $/vendor/oven-sh/setup-bun
         with:
           bun-version-file: ${{ inputs.install-directory || inputs.working-directory }}/package.json
           no-cache: true
@@ -721,7 +721,7 @@ jobs:
       - name: Request a Workers AI token from Cloudflare STS
         if: ${{ inputs.workers-ai-sts-policy != '' }}
         id: workers-ai-sts
-        uses: tempoxyz/gh-actions/actions/cloudflare-sts@24717f2770e95ee2452624d1bba73314a9782227 # 2026-11-23T08-43-04Z-24717f27
+        uses: $/actions/cloudflare-sts
         with:
           policy: ${{ inputs.workers-ai-sts-policy }}
           account: ${{ inputs.workers-ai-sts-account }}
@@ -784,7 +784,7 @@ jobs:
 
       - name: Log in to Docker Hub via OIDC
         if: ${{ !inputs.check-only && inputs.publish-container-image && inputs.dockerhub-oidc-connection-id != '' }}
-        uses: tempoxyz/gh-actions/vendor/docker/login-action@35019557465e3c38ee3468be171771fd73577584 # 2026-10-20T06-22-38Z-35019557
+        uses: $/vendor/docker/login-action
         env:
           DOCKERHUB_OIDC_CONNECTIONID: ${{ inputs.dockerhub-oidc-connection-id }}
           DOCKERHUB_OIDC_EXPIREIN: ${{ steps.validate.outputs.dockerhub-token-lifetime }}
@@ -802,14 +802,14 @@ jobs:
       - name: Request a Docker Hub token from Docker STS
         id: docker-sts
         if: ${{ !inputs.check-only && inputs.publish-container-image && inputs.docker-sts-policy != '' }}
-        uses: tempoxyz/gh-actions/actions/docker-sts@975fa4e713436bd016338fe21e903e362ceb4a8c # 2026-11-28T19-14-36Z-975fa4e7
+        uses: $/actions/docker-sts
         with:
           policy: ${{ inputs.docker-sts-policy }}
           ttl: 60m
 
       - name: Log in to Docker Hub with the Docker STS token
         if: ${{ !inputs.check-only && inputs.publish-container-image && inputs.docker-sts-policy != '' }}
-        uses: tempoxyz/gh-actions/vendor/docker/login-action@35019557465e3c38ee3468be171771fd73577584 # 2026-10-20T06-22-38Z-35019557
+        uses: $/vendor/docker/login-action
         with:
           username: tempoxyz
           password: ${{ steps.docker-sts.outputs.token }}

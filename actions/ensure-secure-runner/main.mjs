@@ -33,7 +33,7 @@ if (files.length === 0) {
 
 const report = await checkWorkflows(
   files.map((name) => ({ name, content: readFileSync(name, "utf8") })),
-  { actions },
+  { actions, repository: process.env.GITHUB_REPOSITORY },
 );
 
 console.log(`checking ${report.jobs} job(s) in ${report.workflows} workflow(s) for a first step using ${actions.join(", ")}`);

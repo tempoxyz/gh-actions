@@ -8,8 +8,5 @@
   "description": "Downloads, installs, and configures a Google Cloud SDK environment.\nAdds the `gcloud` CLI command to the $PATH.",
   "consume_as": "tempoxyz/gh-actions/vendor/google-github-actions/setup-gcloud@<gh-actions-sha>",
   "files_removed": 18,
-  "nested_rewrites": [
-    "google-github-actions/setup-gcloud@v3 -> tempoxyz/gh-actions/vendor/google-github-actions/setup-gcloud@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71",
-    "google-github-actions/setup-gcloud@v3 -> tempoxyz/gh-actions/vendor/google-github-actions/setup-gcloud@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71"
-  ]
+  "nested_rewrites": []
 }

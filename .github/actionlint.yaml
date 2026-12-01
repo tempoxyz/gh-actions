@@ -5,6 +5,12 @@
 # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts).
 # Ignore only those specific false positives.
 paths:
+  # actionlint 1.7.12 predates self-repository references. Ignore its two
+  # format diagnostics for these paths until rhysd/actionlint#711 is fixed.
+  .github/workflows/*.{yml,yaml}:
+    ignore:
+      - '^specifying action "\$/(actions|vendor)/[\w./-]+" in invalid format because ref is missing\.'
+      - '^reusable workflow call "\$/\.github/workflows/[\w.-]+\.ya?ml" at "uses" is not following the format '
   .github/workflows/label-prs.yml:
     ignore:
       - 'property "workflow_(sha|repository)" is not defined'

@@ -34,7 +34,7 @@ jobs:
       contents: read
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - name: Checkout repository
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # main
@@ -100,12 +100,9 @@ jobs:
         run: |
           sudo sha256sum /etc/aegis/config.json | cut -d ' ' -f 1 > "$RUNNER_TEMP/aegis-config-before.sha256"
 
-      # The composite from this checkout, so the reinstall exercises the code
-      # under review rather than a pinned release. actionlint does not accept
-      # the `$/` self-repository form yet, so the local form stays.
       - name: Reinstall Aegis on the same Linux runner
         if: runner.os == 'Linux'
-        uses: ./actions/aegis # zizmor: ignore[self-repository]
+        uses: $/actions/aegis
 
       - name: Verify fresh credentials and active service after reinstall
         if: runner.os == 'Linux'
@@ -136,7 +133,7 @@ jobs:
       # Pinned to the first release whose nested Harden Runner and Socket
       # Firewall pins carry the degrade paths (#279); earlier wrappers fail here.
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
         with:
           step-security-sts-host: ss-sts.invalid
           socket-sts-host: socket-sts.invalid
@@ -182,7 +179,7 @@ jobs:
       checks: read
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - name: Assert both degrade annotations on every degraded job
         env:
@@ -241,7 +238,7 @@ jobs:
       contents: read
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
       - name: Checkout repository
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # main
         with:
@@ -264,7 +261,7 @@ jobs:
             echo "$RUNNER_TEMP/old-gh" >> "$GITHUB_PATH"
           fi
       - name: Install attested Foundry with bootstrapped GitHub CLI
-        uses: ./actions/setup-foundry # zizmor: ignore[self-repository] Exercise the checked-out installer.
+        uses: $/actions/setup-foundry
         with:
           version: nightly
           cache: "false"
@@ -287,7 +284,7 @@ jobs:
       contents: read
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - name: Checkout repository
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # main
@@ -296,11 +293,11 @@ jobs:
       # Invoke unconditionally, as release workflows do in cross-platform matrices.
       # The action itself must skip the Linux-only installer on these runners.
       - name: Smoke test setup-mold on non-Linux runners
-        uses: tempoxyz/gh-actions/actions/setup-mold@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/setup-mold
 
   rust-lint-disabled:
     name: Rust lint with all checks disabled
-    uses: ./.github/workflows/rust-lint.yml # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+    uses: $/.github/workflows/rust-lint.yml
     permissions:
       id-token: write
       contents: read
@@ -312,7 +309,7 @@ jobs:
 
   rust-fmt-component:
     name: Rust fmt component
-    uses: ./.github/workflows/rust-fmt.yml # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+    uses: $/.github/workflows/rust-fmt.yml
     permissions:
       id-token: write
       contents: read
@@ -321,7 +318,7 @@ jobs:
 
   rust-clippy-component:
     name: Rust clippy component
-    uses: ./.github/workflows/rust-clippy.yml # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+    uses: $/.github/workflows/rust-clippy.yml
     permissions:
       id-token: write
       contents: read
@@ -330,7 +327,7 @@ jobs:
 
   rust-lint-components:
     name: Rust lint composition
-    uses: ./.github/workflows/rust-lint.yml # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+    uses: $/.github/workflows/rust-lint.yml
     permissions:
       id-token: write
       contents: read
@@ -344,7 +341,7 @@ jobs:
 
   tempo-extension-build:
     name: tempo-extension build
-    uses: ./.github/workflows/tempo-extension.yml # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+    uses: $/.github/workflows/tempo-extension.yml
     permissions:
       attestations: write
       contents: read
@@ -366,7 +363,7 @@ jobs:
       contents: read
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - name: Checkout repository
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # main
@@ -382,22 +379,17 @@ jobs:
       - name: Test Cloudflare Worker build LFS and static asset scripts
         run: node --test testdata/cloudflare-deploy-broker-build.test.js
 
-      # Guard: the reusable workflow and composite action must use the same
-      # pinned vendored tool, since they duplicate the zizmor + actionlint steps.
+      # Guard: both scan entry points must resolve zizmor from the same repository revision.
       - name: Assert reusable/composite references match
         run: |
           set -euo pipefail
           reusable=.github/workflows/scan-github-actions.yml
           composite=actions/scan-github-actions/action.yml
           status=0
-          tool='tempoxyz/gh-actions/vendor/zizmorcore/zizmor-action'
-          r=$(grep -oE "${tool}@[0-9a-f]{40}" "$reusable" || true)
-          c=$(grep -oE "${tool}@[0-9a-f]{40}" "$composite" || true)
-          if [ -z "$r" ] || [ -z "$c" ]; then
-            echo "::error::missing reference for $tool (reusable='$r' composite='$c')"
-            status=1
-          elif [ "$r" != "$c" ]; then
-            echo "::error::$tool reference differs (reusable='$r' composite='$c')"
+          tool='$/vendor/zizmorcore/zizmor-action'
+          if ! grep -Fqx "        uses: $tool" "$reusable" ||
+             ! grep -Fqx "      uses: $tool" "$composite"; then
+            echo "::error::both scan entry points must use $tool"
             status=1
           else
             echo "ok: $tool"
@@ -486,7 +478,7 @@ jobs:
       - name: Stage clean fixture
         run: cp testdata/fixtures/clean.yml .github/workflows/zz-clean-fixture.yml
       - name: Run composite on clean fixture (expected to pass)
-        uses: tempoxyz/gh-actions/actions/scan-github-actions@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/scan-github-actions
         with:
           paths: ".github actions"
 
@@ -498,7 +490,7 @@ jobs:
       - name: Run composite on broken fixture (expected to fail)
         id: scan
         continue-on-error: true
-        uses: tempoxyz/gh-actions/actions/scan-github-actions@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/scan-github-actions
         with:
           paths: ".github actions"
       - name: Assert the scan failed
@@ -541,7 +533,7 @@ jobs:
           echo "include=^${ACTION_NAME}$" >> "$GITHUB_OUTPUT"
           echo "policy=$policy" >> "$GITHUB_OUTPUT"
       - name: Install pinact
-        uses: ./actions/setup-pinact # zizmor: ignore[self-repository] Exercise the checked-out installer.
+        uses: $/actions/setup-pinact
         with:
           version: v5.0.1
       - name: Verify timestamp tag comment
@@ -603,38 +595,38 @@ jobs:
       # a rotated Argo key, a changed Foundry release layout, or a broken attestation lookup
       # should fail here, not in a consumer.
       - name: Smoke test setup-argo-cli (cosign key signature)
-        uses: ./actions/setup-argo-cli # zizmor: ignore[self-repository] Exercise the checked-out installer.
+        uses: $/actions/setup-argo-cli
       - name: Smoke test setup-foundry stable (SLSA attestation)
         id: foundry-stable
-        uses: ./actions/setup-foundry # zizmor: ignore[self-repository] Exercise the checked-out installer.
+        uses: $/actions/setup-foundry
         with:
           cache: "false"
       - name: Smoke test setup-foundry nightly (SLSA attestation, nightly-<commit> resolution)
         id: foundry-nightly
-        uses: ./actions/setup-foundry # zizmor: ignore[self-repository] Exercise the checked-out installer.
+        uses: $/actions/setup-foundry
         with:
           version: nightly
           cache: "false"
       - name: Smoke test setup-terraform (HashiCorp GPG signature)
-        uses: tempoxyz/gh-actions/actions/setup-terraform@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/setup-terraform
       - name: Smoke test setup-helm default (maintainer GPG signature)
-        uses: ./actions/setup-helm # zizmor: ignore[self-repository] Exercise the checked-out installer.
+        uses: $/actions/setup-helm
       - name: Smoke test setup-helm v4.1.1 (a release signed by a different maintainer key)
-        uses: ./actions/setup-helm # zizmor: ignore[self-repository] Exercise the checked-out installer.
+        uses: $/actions/setup-helm
         with:
           version: v4.1.1
       - name: Smoke test setup-mold (digest-pinned install)
-        uses: ./actions/setup-mold # zizmor: ignore[self-repository] Exercise the checked-out installer.
+        uses: $/actions/setup-mold
         with:
           make-default: "false"
       # Scoped to the new first-party actions: older files in actions/ contain test fixtures and
       # identifiers that typos flags, and adopting typos repo-wide is a separate decision.
       - name: Smoke test actionlint (digest-pinned image) on this repository's workflows
-        uses: ./actions/actionlint # zizmor: ignore[self-repository] Exercise the checked-out installer.
+        uses: $/actions/actionlint
       - name: Shellcheck cargo-cooldown script
         run: shellcheck actions/cargo-cooldown/check.sh
       - name: Smoke test typos (release attestation) on the first-party action sources
-        uses: ./actions/typos # zizmor: ignore[self-repository] Exercise the checked-out installer.
+        uses: $/actions/typos
         with:
           files: actions/check-needs actions/pr-comment actions/typos actions/gh-release actions/changed-paths actions/cargo-cooldown actions/cargo-install actions/slack-notify actions/setup-mold
       - name: Create cargo-cooldown fixture
@@ -660,7 +652,7 @@ jobs:
           COOLDOWN_NOW: invalid
           COOLDOWN_SKIP_REGISTRIES: "["
           COOLDOWN_TTL_SECONDS: invalid
-        uses: ./actions/cargo-cooldown # zizmor: ignore[self-repository] Exercise the checked-out installer.
+        uses: $/actions/cargo-cooldown
         with:
           cooldown-days: 7
           strict-project-config: true
@@ -689,7 +681,7 @@ jobs:
         continue-on-error: true
         env:
           CARGO_HOME: ${{ runner.temp }}/cargo-cooldown-user-home
-        uses: tempoxyz/gh-actions/actions/cargo-cooldown@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/cargo-cooldown
         with:
           working-directory: ${{ runner.temp }}/cargo-cooldown-fixture
       - name: Assert untrusted user policy was rejected
@@ -698,7 +690,7 @@ jobs:
           OUTCOME: ${{ steps.cargo-cooldown-user-policy.outcome }}
         run: test "$OUTCOME" = failure
       - name: Smoke test cargo-cooldown check mode
-        uses: tempoxyz/gh-actions/actions/cargo-cooldown@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/cargo-cooldown
         with:
           cooldown-days: 7
           mode: check
@@ -710,7 +702,7 @@ jobs:
       - name: Reject dirty strict cargo-cooldown policy
         id: cargo-cooldown-dirty-policy
         continue-on-error: true
-        uses: tempoxyz/gh-actions/actions/cargo-cooldown@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/cargo-cooldown
         with:
           strict-project-config: true
           working-directory: ${{ runner.temp }}/cargo-cooldown-fixture
@@ -738,7 +730,7 @@ jobs:
       - name: Reject a fresh dependency in a non-default member
         id: cargo-cooldown-nondefault
         continue-on-error: true
-        uses: tempoxyz/gh-actions/actions/cargo-cooldown@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/cargo-cooldown
         with:
           cooldown-days: 36500
           working-directory: ${{ runner.temp }}/cargo-cooldown-nondefault-fixture
@@ -764,7 +756,7 @@ jobs:
       - name: Reject and restore a safe dependency downgrade
         id: cargo-cooldown-downgrade
         continue-on-error: true
-        uses: tempoxyz/gh-actions/actions/cargo-cooldown@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/cargo-cooldown
         with:
           cooldown-days: 7
           working-directory: ${{ runner.temp }}/cargo-cooldown-downgrade-fixture
@@ -779,12 +771,12 @@ jobs:
           test "$(cat "$FIXTURE/Cargo.lock.sha256")" = "$(sha256sum "$FIXTURE/Cargo.lock" | cut -d ' ' -f 1)"
           git -C "$FIXTURE" diff --exit-code HEAD -- Cargo.lock
       - name: Smoke test cargo-install (cached binary)
-        uses: tempoxyz/gh-actions/actions/cargo-install@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/cargo-install
         with:
           tool: cargo-hack
       - name: Smoke test changed-paths (compare API)
         id: changed
-        uses: tempoxyz/gh-actions/actions/changed-paths@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/changed-paths
         with:
           filters: |
             workflows:
@@ -793,14 +785,14 @@ jobs:
               - 'actions/**'
               - '!actions/**/*.md'
       - name: "Smoke test check-needs (fixture: passes with an allowed skip)"
-        uses: tempoxyz/gh-actions/actions/check-needs@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/check-needs
         with:
           jobs: '{"build":{"result":"success"},"lint":{"result":"skipped"}}'
           allowed-skips: lint
       - name: "Smoke test check-needs (fixture: must fail on a failure)"
         id: check-needs-fail
         continue-on-error: true
-        uses: tempoxyz/gh-actions/actions/check-needs@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/check-needs
         with:
           jobs: '{"build":{"result":"failure"}}'
       - name: Assert composite smoke results
@@ -831,14 +823,14 @@ jobs:
       contents: read
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/actions/secure-runner
 
       - name: Checkout repository
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # main
         with:
           persist-credentials: false
       - name: Install Rust
-        uses: tempoxyz/gh-actions/vendor/dtolnay/rust-toolchain@68a1e4645c9596fee5398dd1e2ba07f0a4aa6a71 # 2026-10-20T04-40-18Z-68a1e464
+        uses: $/vendor/dtolnay/rust-toolchain
       - name: Test PowerShell release redirect recovery
         run: node --test --test-name-pattern PowerShell actions/_shared/download-github-release.test.js
       - name: Create Windows cargo-cooldown fixture and user policy
@@ -867,7 +859,7 @@ jobs:
         id: cargo-cooldown-windows
         env:
           CARGO_HOME: ${{ runner.temp }}\cargo-cooldown-windows-clean-home
-        uses: ./actions/cargo-cooldown # zizmor: ignore[self-repository] Exercise the checked-out installer.
+        uses: $/actions/cargo-cooldown
         with:
           working-directory: ${{ runner.temp }}\cargo-cooldown-windows-fixture
       - name: Assert native Windows verifier outputs
@@ -888,7 +880,7 @@ jobs:
         continue-on-error: true
         env:
           CARGO_HOME: ${{ runner.temp }}\cargo-cooldown-windows-home
-        uses: ./actions/cargo-cooldown # zizmor: ignore[self-repository] Exercise the checked-out installer.
+        uses: $/actions/cargo-cooldown
         with:
           working-directory: ${{ runner.temp }}\cargo-cooldown-windows-fixture
       - name: Assert native Windows user policy was rejected

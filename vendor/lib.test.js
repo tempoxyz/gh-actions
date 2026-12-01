@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ROOT, applyPackageTransforms, applySecurityPatches, globToRegExp, matchesAny, rewriteUsesText, compareVersions, normalizeCommitDate, updateReadmeText, README_BEGIN, README_END } from "./lib.mjs";
+import { ROOT, applyPackageTransforms, applySecurityPatches, collectNestedUses, globToRegExp, matchesAny, rewriteUsesText, compareVersions, normalizeCommitDate, updateReadmeText, README_BEGIN, README_END } from "./lib.mjs";
 import { runInNewContext } from "node:vm";
 
 test("vendored setup-uv BalancedPool preserves TLS callbacks and connectors", () => {
@@ -73,29 +73,42 @@ test("glob patterns are anchored at the tree root and match whole directories", 
   assert.equal(matchesAny("dist/index.js", ["src/", "**/*.map"]), null);
 });
 
-test("nested uses: third-party refs get repository pins, GitHub-authored refs stay or get pinned", () => {
+const composite = (...steps) => ["runs:", "  using: composite", "  steps:", ...steps].join("\n");
+
+test("nested uses: vendored refs follow the repository commit, GitHub-authored refs stay or get pinned", () => {
   const text = [
-    "runs:",
-    "  using: composite",
-    "  steps:",
-    "    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
-    "    - uses: actions/cache@v4",
-    "    - uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1",
-    "    - uses: 'docker/login-action@v3'",
-    "    - uses: ./local",
-    "    - uses: docker://alpine:3",
-    "    - uses: tempoxyz/gh-actions/actions/github-sts@abc",
+    "description: |",
+    "  - uses: peter-evans/create-pull-request@v8",
+    composite(
+      "    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+      "    - uses: actions/cache@v4",
+      "    - uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1",
+      "    - uses: 'docker/login-action@v3'",
+      "    - uses: './local'",
+      "    - uses: '$/sub/action' # upstream self-reference",
+      "    - uses: docker://alpine:3",
+      "    - uses: tempoxyz/gh-actions/actions/github-sts@abc",
+    ),
   ].join("\n");
-  const ctx = { org: "tempoxyz/gh-actions", allowedUpstreams: ["actions/", "github/"], vendored: new Set(["peter-evans/create-pull-request"]), pinNested: { "actions/cache@v4": "0123456789012345678901234567890123456789" }, selfSha: "7e2ea6e1a8f5a22f16c2d4b389ffde25da93fa1b", selfTag: "2026-09-22T22-21-59Z-7e2ea6e1" };
+  const ctx = {
+    org: "tempoxyz/gh-actions",
+    vendorDir: "vendor",
+    name: "other-org/other-repo",
+    allowedUpstreams: ["actions/", "github/"],
+    vendored: new Set(["peter-evans/create-pull-request"]),
+    pinNested: { "actions/cache@v4": "0123456789012345678901234567890123456789" },
+  };
   const r = rewriteUsesText(text, ctx);
   assert.deepEqual(r.missing, ["docker/login-action@v3"]);
   assert.deepEqual(r.unpinned, []);
-  assert.match(r.text, /uses: tempoxyz\/gh-actions\/vendor\/peter-evans\/create-pull-request@7e2ea6e1a8f5a22f16c2d4b389ffde25da93fa1b # 2026-09-22T22-21-59Z-7e2ea6e1/);
+  assert.match(r.text, /uses: \$\/vendor\/peter-evans\/create-pull-request$/m);
+  assert.match(r.text, /uses: peter-evans\/create-pull-request@v8$/m);
   assert.match(r.text, /uses: actions\/cache@0123456789012345678901234567890123456789 # actions\/cache@v4/);
   assert.match(r.text, /uses: actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1/);
-  assert.match(r.text, /uses: \.\/local/);
+  assert.match(r.text, /uses: '\.\/local'/);
+  assert.match(r.text, /uses: '\$\/vendor\/other-org\/other-repo\/sub\/action' # upstream self-reference/);
   assert.match(r.text, /uses: docker:\/\/alpine:3/);
-  const r2 = rewriteUsesText("    - uses: github/codeql-action/upload-sarif@v3\n", { ...ctx, pinNested: {} });
+  const r2 = rewriteUsesText(composite("    - uses: github/codeql-action/upload-sarif@v3"), { ...ctx, pinNested: {} });
   assert.deepEqual(r2.unpinned, ["github/codeql-action/upload-sarif@v3"]);
 });
 
@@ -103,11 +116,53 @@ test("nested explicit pins can be refreshed through manifest overrides", () => {
   const original = "1".repeat(40), updated = "2".repeat(40);
   const target = `actions/cache@${original}`;
   const ctx = { org: "tempoxyz/gh-actions", allowedUpstreams: ["actions/"], vendored: new Set(), pinNested: { [target]: updated } };
-  const r = rewriteUsesText(`    - uses: ${target} # old release\n`, ctx);
-  assert.equal(r.text, `    - uses: actions/cache@${updated} # ${target}\n`);
+  const r = rewriteUsesText(composite(`    - uses: ${target} # old release`), ctx);
+  assert.equal(r.text, composite(`    - uses: actions/cache@${updated} # ${target}`));
   assert.deepEqual(r.unpinned, []);
   assert.deepEqual(r.changes, [`${target} -> actions/cache@${updated}`]);
-  assert.equal(rewriteUsesText(`    - uses: ${target}\n`, { ...ctx, pinNested: {} }).text, `    - uses: ${target}\n`);
+  const text = composite(`    - uses: ${target}`);
+  assert.equal(rewriteUsesText(text, { ...ctx, pinNested: {} }).text, text);
+});
+
+test("nested uses rewrites and checks commented references in CRLF manifests", () => {
+  const text = composite(
+    "    - uses: dependency/vendored@v1 # release",
+    "    - uses: dependency/missing@v2 # release",
+    "    - uses: actions/cache@v4 # release",
+    "",
+  ).replace(/\n/g, "\r\n");
+  const result = rewriteUsesText(text, {
+    vendorDir: "vendor", allowedUpstreams: ["actions/"],
+    vendored: new Set(["dependency/vendored"]), pinNested: {},
+  });
+  assert.match(result.text, /uses: \$\/vendor\/dependency\/vendored\r\n/);
+  assert.deepEqual(result.missing, ["dependency/missing@v2"]);
+  assert.deepEqual(result.unpinned, ["actions/cache@v4"]);
+  assert.equal(result.text.replace(/\r\n/g, "").includes("\n"), false);
+});
+
+test("nested uses rejects step syntax it cannot rewrite", () => {
+  assert.throws(
+    () => rewriteUsesText(composite("    - {uses: dependency/unreviewed@v1}"), { file: "sub/action.yml" }),
+    /sub\/action\.yml:4: unsupported step uses syntax/,
+  );
+});
+
+test("nested dependency discovery ignores excluded fixtures and checks kept action manifests", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "vendor-nested-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "tests"));
+  writeFileSync(join(dir, "tests", "action.yml"), "runs: [\n");
+  writeFileSync(join(dir, "action.yml"), composite("    - uses: dependency/vendored@v1 # release").replace(/\n/g, "\r\n"));
+  const manifest = { default_exclude: [] };
+  const entry = { exclude: ["tests/"], keep: [] };
+  assert.deepEqual(collectNestedUses(dir, entry, manifest), [
+    { file: "action.yml", target: "dependency/vendored@v1" },
+  ]);
+  assert.throws(
+    () => collectNestedUses(dir, { ...entry, keep: ["tests/"] }, manifest),
+    /tests\/action\.yml: yq failed/,
+  );
 });
 
 test("version comparison prefers numeric order and handles v prefixes", () => {

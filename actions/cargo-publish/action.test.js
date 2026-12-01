@@ -132,10 +132,10 @@ test("classifies only crates.io's registry answer, never build output", () => {
   assert.ok(!lib.alreadyUploaded("Caused by:\n  the remote server responded with an error (status 400 Bad Request): missing description", "foo", "1.0.0"));
 });
 
-test("action authenticates only through the pinned trusted publishing action", async () => {
+test("action authenticates only through the vendored trusted publishing action", async () => {
   const action = await readFile(path.join(__dirname, "action.yml"), "utf8");
   assert.match(action, /using: "composite"/);
-  assert.match(action, /uses: tempoxyz\/gh-actions\/vendor\/rust-lang\/crates-io-auth-action@[0-9a-f]{40} # /);
+  assert.match(action, /uses: \$\/vendor\/rust-lang\/crates-io-auth-action$/m);
   assert.match(action, /CARGO_REGISTRY_TOKEN: \$\{\{ steps\.auth\.outputs\.token \}\}/);
   assert.match(action, /ACTIONS_ID_TOKEN_REQUEST_URL/);
   assert.match(action, /TOKEN_ISSUED_AT: \$\{\{ steps\.issued\.outputs\.at \}\}/);
