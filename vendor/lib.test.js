@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ROOT, applyPackageTransforms, applySecurityPatches, globToRegExp, matchesAny, rewriteUsesText, compareVersions, normalizeCommitDate, updateReadmeText, README_BEGIN, README_END } from "./lib.mjs";
+import { ROOT, applyPackageTransforms, applySecurityPatches, collectNestedUses, globToRegExp, matchesAny, rewriteUsesText, compareVersions, normalizeCommitDate, updateReadmeText, README_BEGIN, README_END } from "./lib.mjs";
 import { runInNewContext } from "node:vm";
 
 test("vendored setup-uv BalancedPool preserves TLS callbacks and connectors", () => {
@@ -122,6 +122,47 @@ test("nested explicit pins can be refreshed through manifest overrides", () => {
   assert.deepEqual(r.changes, [`${target} -> actions/cache@${updated}`]);
   const text = composite(`    - uses: ${target}`);
   assert.equal(rewriteUsesText(text, { ...ctx, pinNested: {} }).text, text);
+});
+
+test("nested uses rewrites and checks commented references in CRLF manifests", () => {
+  const text = composite(
+    "    - uses: dependency/vendored@v1 # release",
+    "    - uses: dependency/missing@v2 # release",
+    "    - uses: actions/cache@v4 # release",
+    "",
+  ).replace(/\n/g, "\r\n");
+  const result = rewriteUsesText(text, {
+    vendorDir: "vendor", allowedUpstreams: ["actions/"],
+    vendored: new Set(["dependency/vendored"]), pinNested: {},
+  });
+  assert.match(result.text, /uses: \$\/vendor\/dependency\/vendored\r\n/);
+  assert.deepEqual(result.missing, ["dependency/missing@v2"]);
+  assert.deepEqual(result.unpinned, ["actions/cache@v4"]);
+  assert.equal(result.text.replace(/\r\n/g, "").includes("\n"), false);
+});
+
+test("nested uses rejects step syntax it cannot rewrite", () => {
+  assert.throws(
+    () => rewriteUsesText(composite("    - {uses: dependency/unreviewed@v1}"), { file: "sub/action.yml" }),
+    /sub\/action\.yml:4: unsupported step uses syntax/,
+  );
+});
+
+test("nested dependency discovery ignores excluded fixtures and checks kept action manifests", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "vendor-nested-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "tests"));
+  writeFileSync(join(dir, "tests", "action.yml"), "runs: [\n");
+  writeFileSync(join(dir, "action.yml"), composite("    - uses: dependency/vendored@v1 # release").replace(/\n/g, "\r\n"));
+  const manifest = { default_exclude: [] };
+  const entry = { exclude: ["tests/"], keep: [] };
+  assert.deepEqual(collectNestedUses(dir, entry, manifest), [
+    { file: "action.yml", target: "dependency/vendored@v1" },
+  ]);
+  assert.throws(
+    () => collectNestedUses(dir, { ...entry, keep: ["tests/"] }, manifest),
+    /tests\/action\.yml: yq failed/,
+  );
 });
 
 test("version comparison prefers numeric order and handles v prefixes", () => {

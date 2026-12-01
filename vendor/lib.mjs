@@ -176,15 +176,15 @@ export function fetchUpstream(entry, dest, { verify = true } = {}) {
 }
 
 // ---------- excludes ----------
-export function applyExcludes(dest, entry, manifest) {
+function exclusionFilter(entry, manifest) {
   const keep = [...ALWAYS_KEEP, ...entry.keep];
   const exclude = [...manifest.default_exclude, ...entry.exclude];
-  const removed = [];
-  for (const rel of walk(dest)) {
-    if (matchesAny(rel, keep)) continue;
-    const hit = matchesAny(rel, exclude);
-    if (hit) { rmSync(join(dest, rel)); removed.push(rel); }
-  }
+  return (rel) => !matchesAny(rel, keep) && matchesAny(rel, exclude) !== null;
+}
+
+export function applyExcludes(dest, entry, manifest) {
+  const removed = walk(dest).filter(exclusionFilter(entry, manifest));
+  for (const rel of removed) rmSync(join(dest, rel));
   removeEmptyDirs(dest);
   return removed;
 }
@@ -216,39 +216,55 @@ export function applySecurityPatches(dest, entry, base = ROOT) {
 }
 
 // ---------- nested `uses:` rewriting ----------
-const USES_RE = /^(\s*-?\s*uses:\s*)(["']?)([^\s"'#]+)\2(\s*(?:#.*)?)$/;
+const USES_RE = /^([ \t]*(?:-[ \t]+)?uses:[ \t]+)(["']?)([^\s"'#]+)\2([ \t]*(?:#.*)?)(\r?)$/;
 
 // The YAML keys identify real steps, excluding examples inside descriptions and scripts.
-function usesStepLines(text) {
-  return yqJsonFromString(text, '[.runs.steps[] | select(has("uses")) | .uses | key | line]');
+function readStepUses(text, file) {
+  const lines = text.split("\n");
+  let steps;
+  try {
+    steps = yqJsonFromString(text,
+      '[.runs.steps[] | select(tag == "!!map") | select(has("uses")) | {"line": (.uses | key | line), "target": .uses}]');
+  } catch (error) {
+    throw new VendorError(`${file}: ${error.message}`);
+  }
+  const uses = steps.map(({ line, target }) => {
+    const match = USES_RE.exec(lines[line - 1]);
+    if (!match || match[3] !== target) {
+      throw new VendorError(`${file}:${line}: unsupported step uses syntax; expected a single-line uses key and value`);
+    }
+    const [, lead, quote, , tail, cr] = match;
+    return { index: line - 1, target, lead, quote, tail, cr };
+  });
+  return { lines, uses };
 }
 
-export function rewriteUsesText(text, { org, vendorDir, name, allowedUpstreams, vendored, pinNested }) {
+export function rewriteUsesText(text, { org, vendorDir, name, allowedUpstreams, vendored, pinNested, file = "action.yml" }) {
   const missing = new Set(), unpinned = new Set(), changes = [];
-  const lines = text.split("\n");
-  for (const line of usesStepLines(text)) {
-    lines[line - 1] = lines[line - 1].replace(USES_RE, (m, lead, quote, target, tail) => {
-      if (/^(\.\/|docker:\/\/)/.test(target) || target.startsWith(`${org}/`)) return m;
-      if (target.startsWith("$/")) {
-        const local = `$/${vendorDir}/${name}/${target.slice(2)}`;
-        changes.push(`${target} -> ${local}`);
-        return `${lead}${quote}${local}${quote}${tail}`;
-      }
-      const at = target.indexOf("@");
-      const path = at === -1 ? target : target.slice(0, at), ref = at === -1 ? "" : target.slice(at + 1);
-      if (allowedUpstreams.some((p) => path.startsWith(p))) {
-        const pin = pinNested[target];
-        if (!pin && /^[0-9a-f]{40}$/.test(ref)) return m;
-        if (!pin) { unpinned.add(target); return m; }
-        changes.push(`${target} -> ${path}@${pin}`);
-        return `${lead}${path}@${pin} # ${target}`;
-      }
-      const repo = path.split("/").slice(0, 2).join("/");
-      if (!vendored.has(repo)) { missing.add(target); return m; }
-      const local = `$/${vendorDir}/${path}`;
+  const { lines, uses } = readStepUses(text, file);
+  for (const { index, target, lead, quote, tail, cr } of uses) {
+    if (/^(\.\/|docker:\/\/)/.test(target) || target.startsWith(`${org}/`)) continue;
+    if (target.startsWith("$/")) {
+      const local = `$/${vendorDir}/${name}/${target.slice(2)}`;
       changes.push(`${target} -> ${local}`);
-      return `${lead}${local}`;
-    });
+      lines[index] = `${lead}${quote}${local}${quote}${tail}${cr}`;
+      continue;
+    }
+    const at = target.indexOf("@");
+    const path = at === -1 ? target : target.slice(0, at), ref = at === -1 ? "" : target.slice(at + 1);
+    if (allowedUpstreams.some((p) => path.startsWith(p))) {
+      const pin = pinNested[target];
+      if (!pin && /^[0-9a-f]{40}$/.test(ref)) continue;
+      if (!pin) { unpinned.add(target); continue; }
+      changes.push(`${target} -> ${path}@${pin}`);
+      lines[index] = `${lead}${path}@${pin} # ${target}${cr}`;
+      continue;
+    }
+    const repo = path.split("/").slice(0, 2).join("/");
+    if (!vendored.has(repo)) { missing.add(target); continue; }
+    const local = `$/${vendorDir}/${path}`;
+    changes.push(`${target} -> ${local}`);
+    lines[index] = `${lead}${local}${cr}`;
   }
   return { text: lines.join("\n"), missing: [...missing], unpinned: [...unpinned], changes };
 }
@@ -258,7 +274,7 @@ export function rewriteUsesInTree(dest, entry, manifest) {
   for (const rel of walk(dest).filter((p) => /(^|\/)action\.ya?ml$/.test(p))) {
     const file = join(dest, rel);
     const r = rewriteUsesText(readFileSync(file, "utf8"), {
-      org: manifest.org, vendorDir: manifest.vendor_dir, name: entry.name,
+      org: manifest.org, vendorDir: manifest.vendor_dir, name: entry.name, file: rel,
       allowedUpstreams: manifest.allowed_upstreams, vendored, pinNested: entry.pin_nested,
     });
     if (r.changes.length) writeFileSync(file, r.text);
@@ -268,15 +284,12 @@ export function rewriteUsesInTree(dest, entry, manifest) {
 }
 
 // Nested references to look at before rewriting (used by add.mjs to plan dependencies and pins).
-export function collectNestedUses(dest) {
+export function collectNestedUses(dest, entry, manifest) {
   const found = [];
-  for (const rel of walk(dest).filter((p) => /(^|\/)action\.ya?ml$/.test(p) && !p.startsWith(".github/"))) {
-    const text = readFileSync(join(dest, rel), "utf8");
-    const lines = text.split("\n");
-    for (const line of usesStepLines(text)) {
-      const uses = USES_RE.exec(lines[line - 1]);
-      if (uses) found.push({ file: rel, target: uses[3] });
-    }
+  const isExcluded = exclusionFilter(entry, manifest);
+  for (const rel of walk(dest).filter((p) => /(^|\/)action\.ya?ml$/.test(p) && !isExcluded(p))) {
+    const { uses } = readStepUses(readFileSync(join(dest, rel), "utf8"), rel);
+    for (const { target } of uses) found.push({ file: rel, target });
   }
   return found;
 }
