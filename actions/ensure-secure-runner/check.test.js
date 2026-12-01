@@ -307,7 +307,7 @@ test("action.yml wires the inputs main.mjs reads and the outputs it writes", () 
 test("the reusable scanner relies on the accepted-action default", () => {
   const scanner = readFileSync(join(repoRoot, ".github", "workflows", "scan-github-actions.yml"), "utf8");
   const checker = scanner.match(/- name: Ensure every job starts with secure-runner\n([\s\S]*?)(?=\n      - name:)/)?.[1] ?? "";
-  assert.match(checker, /uses: \$\/actions\/ensure-secure-runner\n/);
+  assert.match(checker, /uses: \$\/actions\/ensure-secure-runner$/m);
   assert.doesNotMatch(checker, /^\s+actions:/m, "the reusable scanner must not narrow accepted action references");
   assert.ok(checker.includes("fail-on-violation: ${{ inputs.secure-runner-fail-on-violation }}"));
   assert.doesNotMatch(checker, /continue-on-error:/, "only violations, not checker setup failures, may be non-blocking");

@@ -12,9 +12,9 @@ const { MANAGERS, childEnvironment, startProvider } = require("./token-provider.
 const manifest = fs.readFileSync(path.join(__dirname, "action.yml"), "utf8");
 
 test("uses both STS exchanges and the aegis download policy", () => {
-  assert.match(manifest, /uses: \$\/actions\/socket-sts\n/);
+  assert.match(manifest, /uses: \$\/actions\/socket-sts$/m);
   assert.match(manifest, /upload-aegis-report: "false"/);
-  assert.match(manifest, /uses: \$\/actions\/aegis-report\n/);
+  assert.match(manifest, /uses: \$\/actions\/aegis-report$/m);
   const lifecycle = manifest.indexOf("uses: $/actions/aegis-report");
   const linuxInstall = manifest.indexOf("- name: Install Aegis package on Linux");
   assert.ok(linuxInstall !== -1, "the Linux installation step must exist");
@@ -24,7 +24,7 @@ test("uses both STS exchanges and the aegis download policy", () => {
   );
   assert.ok(manifest.indexOf("uses: $/actions/socket-sts") < lifecycle);
   assert.match(manifest, /linux-installation-config:.*runner\.os == 'Linux'.*steps\.config\.outputs\.path/);
-  assert.match(manifest, /uses: \$\/actions\/github-sts\n/);
+  assert.match(manifest, /uses: \$\/actions\/github-sts$/m);
   assert.match(manifest, /scope: tempoxyz\/aegis\r?\n/);
   assert.match(manifest, /policy: download-releases\r?\n/);
   assert.match(manifest, /host: \$\{\{ inputs\.socket-sts-host \}\}/);

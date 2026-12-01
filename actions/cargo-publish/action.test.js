@@ -135,7 +135,7 @@ test("classifies only crates.io's registry answer, never build output", () => {
 test("action authenticates only through the vendored trusted publishing action", async () => {
   const action = await readFile(path.join(__dirname, "action.yml"), "utf8");
   assert.match(action, /using: "composite"/);
-  assert.match(action, /uses: \$\/vendor\/rust-lang\/crates-io-auth-action\n/);
+  assert.match(action, /uses: \$\/vendor\/rust-lang\/crates-io-auth-action$/m);
   assert.match(action, /CARGO_REGISTRY_TOKEN: \$\{\{ steps\.auth\.outputs\.token \}\}/);
   assert.match(action, /ACTIONS_ID_TOKEN_REQUEST_URL/);
   assert.match(action, /TOKEN_ISSUED_AT: \$\{\{ steps\.issued\.outputs\.at \}\}/);
