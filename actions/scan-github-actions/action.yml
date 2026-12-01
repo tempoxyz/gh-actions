@@ -14,8 +14,13 @@ inputs:
     description: "Upload SARIF to GitHub code scanning. Requires code scanning to be enabled for the repository."
     required: false
     default: "false"
+  jactionlint:
+    description: "Run jactionlint (workflow syntax, expression, and shellcheck/pyflakes checks) in addition to the zizmor security scan."
+    required: false
+    default: "true"
   actionlint:
-    description: "Run actionlint (workflow syntax, expression, and shellcheck/pyflakes checks) in addition to the zizmor security scan."
+    description: "Deprecated alias for the lint toggle."
+    deprecationMessage: "Use the jactionlint input to control workflow linting."
     required: false
     default: "true"
 
@@ -33,28 +38,8 @@ runs:
         config: ${{ inputs.config }}
         token: ${{ github.token }}
 
-    - name: Install actionlint
-      if: ${{ !cancelled() && inputs.actionlint == 'true' }}
-      shell: bash
-      # actionlint publishes release checksums but no attestations, so the tarball digests are pinned
-      # here (the same approach as mold). Bump ACTIONLINT_VERSION and both digests together.
-      run: | # zizmor: ignore[github-env] INSTALL_DIR is created under RUNNER_TEMP, not derived from user input.
-        set -euo pipefail
-        ACTIONLINT_VERSION="1.7.12"
-        case "$(uname -m)" in
-          x86_64)        ARCH=amd64; SHA256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8" ;;
-          aarch64|arm64) ARCH=arm64; SHA256="325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6" ;;
-          *) echo "::error::actionlint: unsupported architecture $(uname -m)"; exit 1 ;;
-        esac
-        ASSET="actionlint_${ACTIONLINT_VERSION}_linux_${ARCH}.tar.gz"
-        INSTALL_DIR="${RUNNER_TEMP:?}/actionlint-bin"
-        mkdir -p "$INSTALL_DIR"
-        bash "$GITHUB_ACTION_PATH/../_shared/download-github-release.sh" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${ASSET}" "$INSTALL_DIR/$ASSET" --retry 3
-        echo "${SHA256}  ${INSTALL_DIR}/${ASSET}" | sha256sum --check --strict
-        tar -xzf "$INSTALL_DIR/$ASSET" -C "$INSTALL_DIR" actionlint
-        echo "$INSTALL_DIR" >> "$GITHUB_PATH"
-
     - name: Lint GitHub Actions
-      if: ${{ !cancelled() && inputs.actionlint == 'true' }}
-      shell: bash
-      run: actionlint -color
+      if: ${{ !cancelled() && inputs.jactionlint == 'true' && inputs.actionlint == 'true' }}
+      uses: $/actions/jactionlint
+      with:
+        workflows-only: "true"

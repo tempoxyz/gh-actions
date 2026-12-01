@@ -4,11 +4,16 @@ Security scan **and** lint for GitHub Actions workflows. Runs three complementar
 
 - [ensure-secure-runner](../ensure-secure-runner) — **hardening** (reusable workflow only): every workflow job must start with the [`secure-runner`](../secure-runner) action (Harden Runner plus Aegis). Reusable-workflow calls are allowed; nothing else is exempt.
 - [zizmor](https://github.com/zizmorcore/zizmor) — **security**: template injection, credential leakage, excessive permissions, unpinned actions, and more.
-- [actionlint](https://github.com/rhysd/actionlint) — **correctness/lint**: workflow syntax, `${{ }}` expression checks, and [shellcheck](https://github.com/koalaman/shellcheck)/[pyflakes](https://github.com/PyCQA/pyflakes) on `run:` scripts.
+- [jactionlint](https://jactionlint.jdx.dev/) — **correctness/lint**: workflow syntax, `${{ }}` expression checks, and [shellcheck](https://github.com/koalaman/shellcheck)/[pyflakes](https://github.com/PyCQA/pyflakes) on `run:` scripts.
 
 Both tools run together as a single check (a `Scan GitHub Actions` job in the reusable workflow, or two steps in your own job with the composite action). The **reusable workflow is read-only against Actions and repository data** (`actions: read`, `contents: read`) and never requests `security-events: write`. Callers grant `id-token: write` for secure-runner OIDC authentication; no STS URL secret is needed. SARIF upload to GitHub code scanning is available **only via the composite action** (`advanced-security: true`), which runs in a job you control and where you grant `security-events: write`.
 
-**Opinionated defaults** — zizmor online audits enabled, GitHub workflow annotations enabled, regular persona, and SARIF upload disabled; actionlint enabled. Disable the lint pass with `actionlint: false`. Override individual zizmor rules via a `zizmor.yml` config file, and actionlint rules via `.github/actionlint.yaml`, if needed.
+**Opinionated defaults** — zizmor online audits enabled, GitHub workflow annotations enabled, regular persona, and SARIF upload disabled; jactionlint enabled. Disable the lint pass with `jactionlint: false`. Override individual zizmor rules via a `zizmor.yml` config file, and jactionlint rules via `.github/jactionlint.yaml`, if needed.
+
+jactionlint uses the `correctness` profile to check workflow syntax, expressions,
+and self-repository references. Both scan entry points lint the files under
+`.github/workflows`. Use [the standalone action](../jactionlint) to lint composite
+actions too. The `paths` input controls the zizmor scan.
 
 ## Usage
 
@@ -49,7 +54,7 @@ jobs:
     name: Scan GitHub Actions
     uses: tempoxyz/gh-actions/.github/workflows/scan-github-actions.yml@main
     with:
-      actionlint: false            # zizmor only
+      jactionlint: false            # zizmor only
       config: .github/zizmor.yml   # zizmor rule overrides
     permissions:
       actions: read
@@ -122,8 +127,9 @@ steps:
 |------|-------------|---------|--------------|
 | `paths` | Whitespace-separated paths for zizmor to scan. Defaults to the whole repo, covering first-party workflows and actions anywhere (e.g. across a monorepo). Narrow it (e.g. to `.github/`) to exclude vendored or third-party trees | `.` | reusable + composite |
 | `config` | Path to a [zizmor config file](https://docs.zizmor.sh/usage/#configuration) for rule overrides | `""` | reusable + composite |
-| `actionlint` | Run actionlint (syntax, expression, and shellcheck/pyflakes checks) alongside the zizmor scan | `true` | reusable + composite |
-| `pinact` | Run Pinact policy checks alongside zizmor and actionlint | `true` | reusable only |
+| `jactionlint` | Run jactionlint (syntax, expression, and shellcheck/pyflakes checks) alongside the zizmor scan | `true` | reusable + composite |
+| `actionlint` | Deprecated alias for the lint toggle. Passing `false` for either input disables linting | `true` | reusable + composite |
+| `pinact` | Run Pinact policy checks alongside zizmor and jactionlint | `true` | reusable only |
 | `pin-config` | Path to the caller repository's Pinact configuration; the default path is optional when absent | `.pinact.yaml` | reusable only |
 | `pin-no-api` | Perform offline pin validation without API-based comment or minimum-age verification | `false` | reusable only |
 | `verify-pin-comments` | Require tag comments and verify that they resolve to the pinned SHA; set `false` for a repository-specific exception | `true` | reusable only |

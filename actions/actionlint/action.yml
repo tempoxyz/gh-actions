@@ -1,40 +1,54 @@
-name: "actionlint"
-description: "Lint GitHub Actions workflows with actionlint (syntax, expressions, shellcheck and pyflakes checks), installed from a digest-pinned release"
+name: "Deprecated workflow lint action"
+description: "Compatibility entry point for workflows migrating to actions/jactionlint"
 
 inputs:
   args:
-    description: "Arguments passed to actionlint. The default lints every workflow under .github/workflows."
+    description: "Lint options and optional workflow files."
     required: false
     default: "-color"
 
 runs:
   using: "composite"
   steps:
-    - name: Install actionlint
-      shell: bash
-      # actionlint publishes release checksums but no attestations, so the tarball digests are pinned
-      # here (the same approach as mold). Bump ACTIONLINT_VERSION and both digests together.
-      run: | # zizmor: ignore[github-env] INSTALL_DIR is created under RUNNER_TEMP, not derived from user input.
-        set -euo pipefail
-        ACTIONLINT_VERSION="1.7.12"
-        case "$(uname -m)" in
-          x86_64)        ARCH=amd64; SHA256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8" ;;
-          aarch64|arm64) ARCH=arm64; SHA256="325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6" ;;
-          *) echo "::error::actionlint: unsupported architecture $(uname -m)"; exit 1 ;;
-        esac
-        ASSET="actionlint_${ACTIONLINT_VERSION}_linux_${ARCH}.tar.gz"
-        INSTALL_DIR="${RUNNER_TEMP:?}/actionlint-bin"
-        mkdir -p "$INSTALL_DIR"
-        bash "$GITHUB_ACTION_PATH/../_shared/download-github-release.sh" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${ASSET}" "$INSTALL_DIR/$ASSET" --retry 3
-        echo "${SHA256}  ${INSTALL_DIR}/${ASSET}" | sha256sum --check --strict
-        tar -xzf "$INSTALL_DIR/$ASSET" -C "$INSTALL_DIR" actionlint
-        echo "$INSTALL_DIR" >> "$GITHUB_PATH"
-
-    - name: Lint GitHub Actions workflows
+    - name: Translate legacy lint flags
+      id: translate
       shell: bash
       env:
         ARGS: ${{ inputs.args }}
       run: |
         set -euo pipefail
-        # shellcheck disable=SC2086  # args are intentionally word-split
-        actionlint $ARGS
+        echo "::warning::Use tempoxyz/gh-actions/actions/jactionlint for workflow linting."
+        set -f
+        # shellcheck disable=SC2086  # The legacy input is whitespace-delimited.
+        set -- $ARGS
+        translated=()
+        workflows_only=true
+        while (( $# )); do
+          arg=$1
+          shift
+          case "$arg" in
+            --)
+              translated+=("$arg" "$@")
+              if (( $# )); then workflows_only=false; fi
+              break ;;
+            -) workflows_only=false ;;
+            -color=true) arg=--color ;;
+            -color=false|-no-color=true) arg=--no-color ;;
+            -no-color=false) arg=--color=auto ;;
+            -[a-z][a-z-]*) arg="-$arg" ;;
+            -*) ;;
+            *) workflows_only=false ;;
+          esac
+          translated+=("$arg")
+          case "$arg" in
+            --config-file|--format|--ignore|--stdin-filename|--shellcheck|--pyflakes)
+              if (( $# )); then translated+=("$1"); shift; fi ;;
+          esac
+        done
+        printf 'args=%s\nworkflows-only=%s\n' "${translated[*]-}" "$workflows_only" >> "$GITHUB_OUTPUT"
+
+    - name: Lint GitHub Actions
+      uses: $/actions/jactionlint
+      with:
+        args: ${{ steps.translate.outputs.args }}
+        workflows-only: ${{ steps.translate.outputs.workflows-only }}

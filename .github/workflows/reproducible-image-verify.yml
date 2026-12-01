@@ -381,9 +381,7 @@ jobs:
         env:
           COMMIT_SHA: ${{ needs.resolve.outputs.commit_sha }}
           VERIFIER_SHA: ${{ needs.resolve.outputs.verifier_sha }}
-          # toJSON keeps this compatible with actionlint versions whose job schema
-          # predates GitHub's workflow identity fields.
-          JOB_CONTEXT: ${{ toJSON(job) }}
+          VERIFICATION_WORKFLOW_SHA: ${{ job.workflow_sha }}
           SOURCE_DATE_EPOCH: ${{ needs.resolve.outputs.source_date_epoch }}
           CANDIDATE_REPOSITORY: ${{ needs.candidate.outputs.candidate_repository }}
           CANDIDATE_TAG: ${{ needs.candidate.outputs.candidate_tag }}
@@ -394,7 +392,8 @@ jobs:
         run: |
           set -Eeuo pipefail
 
-          verification_workflow_sha="$(jq -er '.workflow_sha | select(test("^[0-9a-f]{40}$"))' <<< "$JOB_CONTEXT")"
+          verification_workflow_sha="$VERIFICATION_WORKFLOW_SHA"
+          [[ "$verification_workflow_sha" =~ ^[0-9a-f]{40}$ ]]
           image_digest="$CANDIDATE_DIGEST"
           depot_sha256=""
           comparison_result="failed"

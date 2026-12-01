@@ -271,6 +271,12 @@ jobs:
           gh --version
           [[ "$(command -v gh)" == "$RUNNER_TEMP"/foundry-gh.*/bin/gh ]]
           forge --version
+      - name: Remove the bootstrapped GitHub CLI before the lint smoke test
+        run: mv "$(command -v gh)" "$RUNNER_TEMP/hidden-foundry-gh"
+      - name: Lint through the compatibility action with the original CLI fixture
+        uses: $/actions/actionlint
+        with:
+          args: -color .github/workflows/scan-github-actions-ci.yml
 
   setup-mold-non-linux:
     name: setup-mold skips installation (${{ matrix.os }})
@@ -379,35 +385,19 @@ jobs:
       - name: Test Cloudflare Worker build LFS and static asset scripts
         run: node --test testdata/cloudflare-deploy-broker-build.test.js
 
-      # Guard: both scan entry points must resolve zizmor from the same repository revision.
+      # Both scan entry points use the same zizmor and jactionlint actions.
       - name: Assert reusable/composite references match
         run: |
           set -euo pipefail
           reusable=.github/workflows/scan-github-actions.yml
           composite=actions/scan-github-actions/action.yml
-          status=0
-          tool='$/vendor/zizmorcore/zizmor-action'
-          if ! grep -Fqx "        uses: $tool" "$reusable" ||
-             ! grep -Fqx "      uses: $tool" "$composite"; then
-            echo "::error::both scan entry points must use $tool"
-            status=1
-          else
-            echo "ok: $tool"
-          fi
-          # The three actionlint installers (reusable workflow, scan composite, standalone composite)
-          # must pin the same release and tarball digests.
-          for var in ACTIONLINT_VERSION SHA256; do
-            r=$(grep -oE "${var}=\"[^\"]+\"" "$reusable" | sort -u | tr '\n' ' ')
-            c=$(grep -oE "${var}=\"[^\"]+\"" "$composite" | sort -u | tr '\n' ' ')
-            a=$(grep -oE "${var}=\"[^\"]+\"" actions/actionlint/action.yml | sort -u | tr '\n' ' ')
-            if [ -z "$r" ] || [ "$r" != "$c" ] || [ "$r" != "$a" ]; then
-              echo "::error::actionlint $var differs (reusable='$r' scan-composite='$c' actionlint-composite='$a')"
-              status=1
-            else
-              echo "ok: actionlint $var -> $r"
+          for tool in '$/vendor/zizmorcore/zizmor-action' '$/actions/jactionlint'; do
+            if ! grep -Fqx "        uses: $tool" "$reusable" ||
+               ! grep -Fqx "      uses: $tool" "$composite"; then
+              echo "::error::both scan entry points must use $tool"
+              exit 1
             fi
           done
-          exit "$status"
 
       # Guard the reusable workflow wiring that the integration steps below
       # cannot invoke directly from within this job.
@@ -473,7 +463,7 @@ jobs:
           echo "ok: typos -> $tr_"
 
       # Positive: composite on a staged known-good workflow must pass. Covers
-      # composite wiring (zizmor + actionlint) and acts as the control for the
+      # composite wiring (zizmor + jactionlint) and acts as the control for the
       # negative case below, which uses the same staging mechanism.
       - name: Stage clean fixture
         run: cp testdata/fixtures/clean.yml .github/workflows/zz-clean-fixture.yml
@@ -487,6 +477,20 @@ jobs:
         run: |
           rm -f .github/workflows/zz-clean-fixture.yml
           cp testdata/fixtures/broken.yml .github/workflows/zz-broken-fixture.yml
+      - name: Verify jactionlint checks inputs of self-repository actions
+        run: |
+          status=0
+          output=$(jactionlint --profile correctness --select unknown-action-input \
+            --oneline .github/workflows/zz-broken-fixture.yml) || status=$?
+          echo "$output"
+          test "$status" -eq 1
+          grep -F 'input "unknown-input" is not defined' <<< "$output" | grep -Fq '[unknown-action-input]'
+      - name: Run zizmor only through the deprecated lint opt-out
+        # The broken workflow makes the lint pass fail if the alias is ignored.
+        uses: $/actions/scan-github-actions
+        with:
+          actionlint: "false" # jactionlint ignore=deprecated-action-input
+          paths: .github/workflows/ci.yml
       - name: Run composite on broken fixture (expected to fail)
         id: scan
         continue-on-error: true
@@ -621,8 +625,8 @@ jobs:
           make-default: "false"
       # Scoped to the new first-party actions: older files in actions/ contain test fixtures and
       # identifiers that typos flags, and adopting typos repo-wide is a separate decision.
-      - name: Smoke test actionlint (digest-pinned image) on this repository's workflows
-        uses: $/actions/actionlint
+      - name: Smoke test jactionlint on this repository
+        uses: $/actions/jactionlint
       - name: Shellcheck cargo-cooldown script
         run: shellcheck actions/cargo-cooldown/check.sh
       - name: Smoke test typos (release attestation) on the first-party action sources

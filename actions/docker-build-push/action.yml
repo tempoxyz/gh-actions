@@ -67,7 +67,7 @@ runs:
     - name: Compute short SHA
       id: shortsha
       shell: bash
-      run: echo "shortsha=$(echo ${{ github.sha }} | cut -c1-7)" >> $GITHUB_OUTPUT
+      run: echo "shortsha=${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
 
     - name: Compose tags
       id: tags

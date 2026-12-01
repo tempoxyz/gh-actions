@@ -7,7 +7,7 @@ Reusable GitHub Actions for the Tempo organization.
 | Action | Description |
 |--------|-------------|
 | [`osv-scanner-action`](actions/osv-scanner-action) | Scan dependencies and compare vulnerabilities with OSV |
-| [`actionlint`](actions/actionlint) | Lint GitHub Actions workflows with the digest-pinned actionlint image
+| [`jactionlint`](actions/jactionlint) | Lint GitHub Actions workflows with the attested jactionlint release
 | [`docker-login`](actions/docker-login) | Log in to GHCR and optionally Docker Hub
 | [`docker-sts`](actions/docker-sts) | Exchange GitHub OIDC tokens for short-lived Docker Hub tokens
 | [`docker-build-push`](actions/docker-build-push) | Build and push Docker images
@@ -467,13 +467,13 @@ The reusable workflow checks out `tempoxyz/gh-actions` at `github.workflow_sha`,
 
 ### `scan-github-actions`
 
-The dedicated `scan-github-actions-ci.yml` caller runs on pull requests and pushes to `main` in this repository, scanning `.github actions` with actionlint and pinact enabled. This includes the secure-runner policy check; CI does not invoke a separate scan or policy-check job. The reusable workflow only declares `workflow_call`.
+The dedicated `scan-github-actions-ci.yml` caller runs on pull requests and pushes to `main` in this repository, scanning `.github actions` with jactionlint and pinact enabled. This includes the secure-runner policy check; CI does not invoke a separate scan or policy-check job. The reusable workflow only declares `workflow_call`.
 
-Security scan and lint for GitHub Actions workflows: [zizmor](https://github.com/zizmorcore/zizmor) for security and [actionlint](https://github.com/rhysd/actionlint) (with shellcheck/pyflakes) for workflow syntax and `run:` script correctness. Findings appear as GitHub workflow annotations and in the workflow log. The lint pass can be turned off with `actionlint: false`.
+Security scan and lint for GitHub Actions workflows: [zizmor](https://github.com/zizmorcore/zizmor) for security and [jactionlint](https://jactionlint.jdx.dev/) (with shellcheck/pyflakes) for workflow syntax and `run:` script correctness. Findings appear as GitHub workflow annotations and in the workflow log. The lint pass can be turned off with `jactionlint: false`.
 
 Set `pinact: true` to also run [pinact](https://github.com/suzuki-shunsuke/pinact) in check-only mode. This enforces a default seven-day minimum age for pinned action commits, requires a trailing tag comment, and verifies that the tag resolves to the pinned SHA. Caller-local Pinact configuration is merged on top of the trusted default source and can override its threshold; callers that need an exception can set `verify-pin-comments: false`. Existing callers remain unchanged because the pinact check is opt-in.
 
-zizmor, actionlint, and the optional pinact policy run together in a single **Scan GitHub Actions** check. The reusable workflow is read-only against repository and Actions data and never requests `security-events: write`. To upload SARIF to GitHub code scanning, use the [composite action](actions/scan-github-actions) with `advanced-security: true` in a job you control (see its README).
+zizmor, jactionlint, and the optional pinact policy run together in a single **Scan GitHub Actions** check. The reusable workflow is read-only against repository and Actions data and never requests `security-events: write`. To upload SARIF to GitHub code scanning, use the [composite action](actions/scan-github-actions) with `advanced-security: true` in a job you control (see its README).
 
 ```yaml
 name: Scan GitHub Actions
@@ -520,7 +520,7 @@ with:
 
 This only makes the presence check advisory: violation annotations and the summary remain,
 including the checker's existing error annotations and final warning. Existing Aegis and
-StepSecurity steps, zizmor, actionlint, and Pinact are unchanged. Missing secure-runner steps
+StepSecurity steps, zizmor, jactionlint, and Pinact are unchanged. Missing secure-runner steps
 will no longer block CI, so newly unprotected jobs can pass. Checker setup failures (such as
 missing workflow paths) still fail.
 
@@ -530,10 +530,10 @@ Optional inputs:
 
 - `paths` (default: `.`) — whitespace-separated paths for zizmor to scan; narrow to e.g. `.github/` to exclude vendored or third-party trees
 - `config` — path to a [zizmor config file](https://docs.zizmor.sh/usage/#configuration) for rule overrides. When empty, zizmor discovers a repository configuration when present.
-- `actionlint` (default: `true`) — run actionlint (syntax, expression, and shellcheck/pyflakes checks) alongside the zizmor scan
+- `jactionlint` (default: `true`) — run jactionlint (syntax, expression, and shellcheck/pyflakes checks) alongside the zizmor scan
 - `ensure-secure-runner` (default: `true`) — set `false` to skip the presence check, including its annotations and summary
 - `secure-runner-fail-on-violation` (default: `true`) — set `false` to report missing/misplaced/conditional secure-runner steps without failing the check
-- `pinact` (default: `false`) — run pinact policy checks alongside zizmor and actionlint
+- `pinact` (default: `false`) — run pinact policy checks alongside zizmor and jactionlint
 - `pin-config` (default: `.pinact.yaml`) — path to the caller repo's pinact configuration file; the default is optional when absent
 - `pin-no-api` (default: `false`) — perform offline pin validation without API-based comment or minimum-age verification
 - `verify-pin-comments` (default: `true`) — require a tag comment and verify that it resolves to the pinned SHA; set `false` for a repository-specific exception

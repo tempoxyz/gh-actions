@@ -16,5 +16,9 @@ jobs:
       - run: echo "title ${{ github.event.pull_request.title }}"
       # zizmor: unpinned action reference
       - uses: actions/checkout@v4
-      # actionlint/shellcheck: SC2086 unquoted variable
+      # jactionlint/shellcheck: SC2086 unquoted variable
       - run: echo $GITHUB_REF
+      - uses: $/actions/check-needs
+        with:
+          jobs: '${{ toJSON(needs) }}'
+          unknown-input: fixture
