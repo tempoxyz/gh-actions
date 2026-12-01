@@ -1,0 +1,39 @@
+--- a/dist/pre/index.js
++++ b/dist/pre/index.js
+@@ -85749,5 +85749,4 @@
+     return install_agent_awaiter(this, void 0, void 0, function* () {
+-        // Note: to avoid github rate limiting
+-        const token = lib_core.getInput("token", { required: true });
+-        const auth = `token ${token}`;
++        // GHES job tokens are scoped to the appliance; the pinned release is public.
++        const auth = isGHES() ? undefined : `token ${lib_core.getInput("token", { required: true })}`;
+         const variant = process.arch === "x64" ? "amd64" : "arm64";
+@@ -87172,2 +87171,5 @@
+                         console.log(content);
++                        if (confg.is_ghes) {
++                            external_fs_.appendFileSync(process.env.GITHUB_STATE, `correlation_id=${confg.correlation_id}${external_os_.EOL}addSummary=true${external_os_.EOL}`, { encoding: "utf8" });
++                        }
+                         break;
+--- a/dist/post/index.js
++++ b/dist/post/index.js
+@@ -32086,4 +32086,13 @@
+         }
++        const enterpriseServer = common_isGHES();
++        let summaryOwner = owner;
++        if (enterpriseServer) {
++            const inputs = common_getGHESInputs();
++            if (!inputs) {
++                return;
++            }
++            summaryOwner = [inputs.customer, inputs.server_name, owner].map(encodeURIComponent).join("::");
++        }
+         // Fetch job summary from API
+-        const apiUrl = `${configs_STEPSECURITY_API_URL}/github/${owner}/${repo}/actions/runs/${run_id}/correlation/${correlation_id}/job-markdown-summary`;
++        const apiUrl = `${configs_STEPSECURITY_API_URL}/github/${summaryOwner}/${repo}/actions/runs/${run_id}/correlation/${correlation_id}/job-markdown-summary`;
+         try {
+@@ -32099,2 +32108,5 @@
+             yield lib_core.summary.addRaw(markdownSummary).write();
++            if (enterpriseServer) {
++                lib_core.info("Published StepSecurity job summary.");
++            }
+             return;

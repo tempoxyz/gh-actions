@@ -155,3 +155,67 @@ test("vendored post skips hosted teardown but still renders summaries on all pla
     assert.equal(fs.readFileSync(summary, "utf8"), "Telemetry summary preserved");
   }
 });
+
+test("vendored post publishes the qualified GHES summary after signaling job completion", (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "ghes-post-contract-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const summary = path.join(directory, "summary.md");
+  fs.writeFileSync(summary, "");
+  const bundle = path.resolve(__dirname, "../../vendor/step-security/harden-runner/dist/post/index.js");
+  const script = `
+    const assert = require("node:assert/strict");
+    const fs = require("node:fs");
+    const Module = require("node:module");
+    const load = Module._load;
+    let posted = false;
+    const fakeFs = {
+      ...fs,
+      existsSync(file) {
+        return file === "/home/agent" || file === process.env.GITHUB_STEP_SUMMARY ||
+          (file === "/home/agent/done.json" && posted);
+      },
+      writeFileSync(file, content, ...options) {
+        if (file === "/home/agent/post_event.json") {
+          assert.deepEqual(JSON.parse(content), { event: "post" });
+          posted = true;
+        } else {
+          fs.writeFileSync(file, content, ...options);
+        }
+      },
+    };
+    Module._load = function(name, ...args) {
+      if (name === "fs" || name === "node:fs") return fakeFs;
+      return load.call(this, name, ...args);
+    };
+    Object.defineProperty(process, "platform", { value: "linux" });
+    global.fetch = async (url) => {
+      assert.equal(posted, true);
+      assert.equal(
+        url,
+        "https://agent.api.stepsecurity.io/v1/github/example-customer::example-server::example-org/example-repo/actions/runs/42/correlation/job-123/job-markdown-summary",
+      );
+      return { ok: true, text: async () => "# StepSecurity job summary" };
+    };
+    require(${JSON.stringify(bundle)});
+  `;
+  const result = spawnSync(process.execPath, ["-e", script], {
+    encoding: "utf8",
+    timeout: 10_000,
+    env: {
+      PATH: process.env.PATH,
+      RUNNER_ENVIRONMENT: "self-hosted",
+      STATE_selfHosted: "true",
+      STATE_disableSudo: "true",
+      STATE_addSummary: "true",
+      STATE_correlation_id: "job-123",
+      INPUT_CUSTOMER: "example-customer",
+      "INPUT_SERVER-NAME": "example-server",
+      GITHUB_REPOSITORY: "example-org/example-repo",
+      GITHUB_RUN_ID: "42",
+      GITHUB_SERVER_URL: "https://github.example.com",
+      GITHUB_STEP_SUMMARY: summary,
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(summary, "utf8"), "# StepSecurity job summary", result.stderr);
+});
