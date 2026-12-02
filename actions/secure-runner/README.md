@@ -91,9 +91,8 @@ Every warning below that skips or degrades protection is also written to the
 job's step summary, so a job that ran with reduced enforcement says so on its
 summary page and not only in its annotations.
 
-Both services use production by default. For a development deployment, set
-`step-security-sts-host: ss-sts.tempoxyz.dev` and/or
-`socket-sts-host: socket-sts.tempoxyz.dev`.
+The production defaults are `step-security-sts-host: ss-sts.tempoxyz.net` and
+`socket-sts-host: socket-sts.tempoxyz.net`.
 
 The caller must grant `id-token: write` for the STS exchanges. Harden Runner
 policies must allow the network access needed to install and use Aegis.
