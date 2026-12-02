@@ -150,9 +150,8 @@ steps:
 
 ### Secure runner
 
-Use `secure-runner` as the first step in a job. It uses the production STS endpoints by default.
-For a development deployment, set `step-security-sts-host: ss-sts.tempoxyz.dev` and/or
-`socket-sts-host: socket-sts.tempoxyz.dev`.
+Use `secure-runner` as the first step in a job. The default STS hosts are `ss-sts.tempoxyz.net` for StepSecurity and
+`socket-sts.tempoxyz.net` for Socket.
 Set `aegis-version` to a published tag to pin the installed Aegis release;
 otherwise Secure Runner downloads the latest stable release from the Aegis server.
 
