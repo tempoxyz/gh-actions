@@ -47,15 +47,9 @@ runs:
         if [[ "$SERVER_URL" == "https://github.com" || "$SERVER_URL" == https://*.ghe.com ]]; then
           gh "${verify[@]}"
         else
-          # On GitHub Enterprise Server the job's token belongs to the appliance,
-          # and github.com rejects it. The release's attestations are public:
-          # read them anonymously and verify them offline, with the same policy.
-          BUNDLES="$INSTALL_DIR/$ASSET.attestations.jsonl"
-          curl -fsSL --retry 3 --retry-all-errors -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/jdx/jactionlint/attestations/sha256:${SHA256}" |
-            jq -ce '.attestations[].bundle' > "$BUNDLES"
+          # Use the pinned release's local bundle to avoid GitHub.com's anonymous API rate limit.
           env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN GH_HOST=github.com \
-            gh "${verify[@]}" --bundle "$BUNDLES"
+            gh "${verify[@]}" --bundle "$GITHUB_ACTION_PATH/attestations/jactionlint_${JACTIONLINT_VERSION}.jsonl"
         fi
         tar -xzf "$INSTALL_DIR/$ASSET" -C "$INSTALL_DIR" jactionlint
         echo "$INSTALL_DIR" >> "$GITHUB_PATH"
