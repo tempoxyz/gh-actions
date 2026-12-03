@@ -31,5 +31,15 @@ To lint a single workflow, pass its path in `args`.
 
 Set repository-specific rules in `.github/jactionlint.yaml`.
 
+On GitHub Enterprise Server, the action verifies the archive against the bundled
+attestations for its pinned Linux release. This avoids anonymous requests to the
+GitHub.com attestation API and retains the repository, signer workflow, and tag
+checks.
+
+When updating the pin, download the release's shared bundle with
+`gh attestation download <archive> --repo jdx/jactionlint`. Verify it against both
+Linux archives and save it as `attestations/jactionlint_<version>.jsonl`. Update
+the version and SHA-256 digests in `action.yml`.
+
 The old `actions/actionlint` path is a deprecated alias. Update callers to
 `actions/jactionlint` and use long options such as `--color` when updating their pins.

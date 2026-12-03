@@ -24,6 +24,7 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        SERVER_URL: ${{ github.server_url }}
       run: | # zizmor: ignore[github-env] INSTALL_DIR is created under RUNNER_TEMP, not derived from user input.
         set -euo pipefail
         JACTIONLINT_VERSION="2.7.0"
@@ -37,10 +38,19 @@ runs:
         mkdir -p "$INSTALL_DIR"
         bash "$GITHUB_ACTION_PATH/../_shared/download-github-release.sh" "https://github.com/jdx/jactionlint/releases/download/v${JACTIONLINT_VERSION}/${ASSET}" "$INSTALL_DIR/$ASSET" --retry 3
         echo "${SHA256}  ${INSTALL_DIR}/${ASSET}" | sha256sum --check --strict
-        gh attestation verify "$INSTALL_DIR/$ASSET" \
-          --repo jdx/jactionlint \
-          --signer-workflow jdx/jactionlint/.github/workflows/release.yaml \
+        verify=(
+          attestation verify "$INSTALL_DIR/$ASSET"
+          --repo jdx/jactionlint
+          --signer-workflow jdx/jactionlint/.github/workflows/release.yaml
           --source-ref "refs/tags/v${JACTIONLINT_VERSION}"
+        )
+        if [[ "$SERVER_URL" == "https://github.com" || "$SERVER_URL" == https://*.ghe.com ]]; then
+          gh "${verify[@]}"
+        else
+          # Use the pinned release's local bundle to avoid GitHub.com's anonymous API rate limit.
+          env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN GH_HOST=github.com \
+            gh "${verify[@]}" --bundle "$GITHUB_ACTION_PATH/attestations/jactionlint_${JACTIONLINT_VERSION}.jsonl"
+        fi
         tar -xzf "$INSTALL_DIR/$ASSET" -C "$INSTALL_DIR" jactionlint
         echo "$INSTALL_DIR" >> "$GITHUB_PATH"
 

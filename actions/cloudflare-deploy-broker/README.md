@@ -22,6 +22,17 @@ The deploy job must grant `id-token: write` and match a deployment policy.
 
 See [`action.yml`](action.yml) for outputs.
 
+## GitHub Enterprise Server
+
+On GitHub Enterprise Server, build with the broker's GHES builder,
+`tempo/gh-actions/.github/workflows/cloudflare-deploy-broker-build.yml` on
+gh.tehq.net. GHES can't attest artifacts, so that builder uploads its archive to
+the broker with its own OIDC token, and its `artifact-id` output is the broker's
+32-character hex ID for the upload. When `GITHUB_SERVER_URL` is not github.com,
+this action sends that ID as a `github-enterprise` artifact; the deployment's
+policy must admit the GHES caller. Run the action from a fetched copy of this
+repository (see [GitHub Enterprise Server](../../README.md#github-enterprise-server)).
+
 ## Slack failure notifications
 
 The deploy, promote, and delete-preview actions DM the workflow triggerer
