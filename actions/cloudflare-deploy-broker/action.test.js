@@ -258,3 +258,90 @@ test("fails when a staged request was not staged, or an immediate one was", () =
     assert.deepEqual(result.outputs, {});
   }
 });
+
+test("deploys a GitHub.com artifact by its numeric ID", () => {
+  const result = runWithBroker(
+    { ...validInputs, GITHUB_SERVER_URL: "https://github.com" },
+    [
+      { status: 200, body: { value: "oidc-token" } },
+      { status: 201, body: deployed },
+    ],
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.requests[1].body).artifact, {
+    provider: "github-actions",
+    runId: "1",
+    artifactId: "123",
+    archiveSha256: "a".repeat(64),
+    moduleSha256: "b".repeat(64),
+  });
+});
+
+const enterpriseArtifactId = "0123456789abcdef0123456789abcdef";
+
+test("deploys a GitHub Enterprise Server artifact by the broker's upload ID", () => {
+  const result = runWithBroker(
+    {
+      ...validInputs,
+      "INPUT_ARTIFACT-ID": enterpriseArtifactId,
+      GITHUB_SERVER_URL: "https://gh.tehq.net",
+      GITHUB_REPOSITORY: "tempo/example",
+    },
+    [
+      { status: 200, body: { value: "oidc-token" } },
+      { status: 201, body: deployed },
+    ],
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(
+    new URL(result.requests[0].url).searchParams.get("audience"),
+    "cf.tempoxyz.net",
+  );
+  assert.equal(result.requests[1].url, "https://cf.tempoxyz.net/v1/deploy");
+  const body = JSON.parse(result.requests[1].body);
+  assert.deepEqual(body.artifact, {
+    provider: "github-enterprise",
+    runId: "1",
+    artifactId: enterpriseArtifactId,
+    archiveSha256: "a".repeat(64),
+    moduleSha256: "b".repeat(64),
+  });
+  assert.equal(
+    body.idempotencyKey,
+    crypto
+      .createHash("sha256")
+      .update(
+        JSON.stringify({
+          repository: "tempo/example",
+          runId: "1",
+          runAttempt: "1",
+          deploymentId: "example-worker",
+          artifactId: enterpriseArtifactId,
+          archiveSha256: "a".repeat(64),
+          moduleSha256: "b".repeat(64),
+          commitSha: "c".repeat(40),
+        }),
+      )
+      .digest("hex"),
+  );
+});
+
+test("accepts only the artifact ID format of the runner's server", () => {
+  for (const [server, artifactId] of [
+    ["https://github.com", enterpriseArtifactId],
+    ["https://gh.tehq.net", "123"],
+    ["https://gh.tehq.net", enterpriseArtifactId.toUpperCase()],
+  ]) {
+    const result = runWithBroker(
+      {
+        ...validInputs,
+        "INPUT_ARTIFACT-ID": artifactId,
+        GITHUB_SERVER_URL: server,
+      },
+      [],
+    );
+    assert.equal(result.status, 1, `${server} ${artifactId}`);
+    assert.match(result.stderr, /artifact-id is missing or invalid/);
+    assert.deepEqual(result.requests, []);
+  }
+});

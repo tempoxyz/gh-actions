@@ -31,5 +31,10 @@ To lint a single workflow, pass its path in `args`.
 
 Set repository-specific rules in `.github/jactionlint.yaml`.
 
+On GitHub Enterprise Server the job's token is only good on the appliance, so
+the action reads the release's public attestations from github.com anonymously
+and verifies them offline with `gh attestation verify --bundle`, under the same
+repository, signer workflow and tag constraints.
+
 The old `actions/actionlint` path is a deprecated alias. Update callers to
 `actions/jactionlint` and use long options such as `--color` when updating their pins.

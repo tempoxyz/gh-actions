@@ -177,6 +177,47 @@ Secure Runner performs the Step Security STS exchange at the start of its main e
 because Harden Runner fetches its policy when it starts. The short-lived API key is
 passed only to the vendored Harden Runner process and is revoked during post-job cleanup.
 
+### GitHub Enterprise Server
+
+GitHub Enterprise Server (gh.tehq.net) can't reference this repository: it
+resolves only GitHub-owned actions from github.com and can't call reusable
+workflows outside the appliance. A GHES job fetches a pinned commit of this
+public repository anonymously, before any other step, and runs its actions from
+the workspace. actions/checkout empties a workspace that isn't already the
+repository, so fetch the commit again after checkout for the steps and post-job
+cleanup that still use it:
+
+```yaml
+- name: Fetch tempoxyz/gh-actions
+  env:
+    GH_ACTIONS_SHA: <commit-sha> # <release tag>
+    GIT_TERMINAL_PROMPT: "0"
+  run: |
+    set -euo pipefail
+    git init --quiet .tempo-gh-actions
+    git -C .tempo-gh-actions remote add origin https://github.com/tempoxyz/gh-actions.git
+    git -C .tempo-gh-actions sparse-checkout set actions vendor/step-security/harden-runner
+    git -C .tempo-gh-actions -c credential.helper= fetch --quiet --no-tags --depth=1 --filter=blob:none origin "$GH_ACTIONS_SHA"
+    git -C .tempo-gh-actions checkout --quiet --detach FETCH_HEAD
+    test "$(git -C .tempo-gh-actions rev-parse HEAD)" = "$GH_ACTIONS_SHA"
+- name: Secure runner
+  uses: ./.tempo-gh-actions/actions/secure-runner
+  with:
+    deploy-on-self-hosted-vm: "true"
+    token: ""
+```
+
+Pass `token: ""` to Secure Runner: GitHub Enterprise Server's token is only good
+on the appliance. The Cloudflare, Docker, GitHub and StepSecurity STS actions,
+[`cloudflare-deploy-broker`](actions/cloudflare-deploy-broker) and
+[`jactionlint`](actions/jactionlint) work on GHES. GHES downloads every action
+a composite action references, even in a step that is skipped, so the vendored
+zizmor composite fails there: its SARIF upload names a github/codeql-action
+commit GHES's bundled copy lacks. Run its `action.sh` directly instead, offline.
+The broker's trusted build workflow and the dependency scan for GHES live in
+gh.tehq.net/tempo/gh-actions, generated from a pinned release of this
+repository's workflows; its README shows both scans.
+
 ## Versioning
 
 Examples in this repo use `@main` for brevity. **For production, pin to a full commit SHA** — branch refs like `@main` are mutable, and the bundled `scan-github-actions` workflow flags unpinned uses. Every commit merged to `main` receives an annotated timestamp tag. Use that tag in the trailing comment; Pinact requires it and verifies that it resolves to the pinned SHA:

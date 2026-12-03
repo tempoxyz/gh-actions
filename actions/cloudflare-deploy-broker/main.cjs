@@ -13,10 +13,22 @@ const {
 } = require("./github.cjs");
 const { request } = require("./request.cjs");
 const { requestDeployment } = require("./retry.cjs");
+const { isGitHubEnterpriseServer } = require("../github-server.cjs");
+
+// GitHub Enterprise Server can't attest artifacts, so its trusted builder
+// uploads the archive to the broker, which witnesses the build and names the
+// upload with a 128-bit hex ID. GitHub.com artifacts keep their numeric IDs.
+const ARTIFACT_SOURCES = {
+  cloud: { provider: "github-actions", artifactId: /^[1-9][0-9]{0,19}$/ },
+  enterprise: { provider: "github-enterprise", artifactId: /^[0-9a-f]{32}$/ },
+};
 
 async function main() {
   const deploymentId = requiredInput("deployment-id", /^[a-z][a-z0-9-]{0,62}$/);
-  const artifactId = requiredInput("artifact-id", /^[1-9][0-9]{0,19}$/);
+  const source = isGitHubEnterpriseServer(process.env.GITHUB_SERVER_URL)
+    ? ARTIFACT_SOURCES.enterprise
+    : ARTIFACT_SOURCES.cloud;
+  const artifactId = requiredInput("artifact-id", source.artifactId);
   const archiveSha256 = requiredInput("archive-digest", /^[0-9a-f]{64}$/);
   const moduleSha256 = requiredInput("module-digest", /^[0-9a-f]{64}$/);
   const runId = required("GITHUB_RUN_ID", /^[1-9][0-9]{0,19}$/);
@@ -53,7 +65,7 @@ async function main() {
   const payload = JSON.stringify({
     deploymentId,
     artifact: {
-      provider: "github-actions",
+      provider: source.provider,
       runId,
       artifactId,
       archiveSha256,
