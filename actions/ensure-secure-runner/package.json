@@ -12,7 +12,7 @@
     "test": "node --test check.test.js"
   },
   "dependencies": {
-    "@actions/workflow-parser": "0.3.61"
+    "@actions/workflow-parser": "0.3.62"
   },
   "devDependencies": {
     "esbuild": "0.28.2"
