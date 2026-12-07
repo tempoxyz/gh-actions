@@ -136,9 +136,9 @@ test("retries a retryable refusal after the requested delay and publishes the to
 
   await action.run();
   assert.equal(action.calls.length, 4);
-  assert.deepEqual(action.sleeps, [30_000, 30_000]);
+  assert.deepEqual(action.sleeps, [31_250, 32_500]);
   assert.equal(action.output(), `token=${token}\n`);
-  assert.match(action.masks[1], /^Docker STS exchange refused \(HTTP 503\): .*otp failed \(429\); retrying in 30000ms \(retry 1\/3\)\.$/);
+  assert.match(action.masks[1], /^Docker STS exchange refused \(HTTP 503\): .*otp failed \(429\); retrying in 31250ms \(retry 1\/3\)\.$/);
 });
 
 test("backs off without a requested delay and stops after three retries", async (t) => {

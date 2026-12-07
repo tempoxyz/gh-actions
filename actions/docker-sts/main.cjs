@@ -119,11 +119,13 @@ async function exchange(
       timeoutMs: 60_000,
     });
     if (!retryableRefusal(response) || retries >= MAX_EXCHANGE_RETRIES) break;
-    // Equal jitter over the backoff, and never sooner than the STS asks.
+    // Equal jitter over the backoff, and never sooner than the STS asks. When
+    // Retry-After sets the wait, jitter on top of it so jobs refused together
+    // don't retry in step.
     const backoff = Math.min(MIN_RETRY_DELAY_MS * 2 ** retries, MAX_RETRY_DELAY_MS);
-    const jittered = Math.round(backoff / 2 + random() * (backoff / 2));
+    const spread = random() * (backoff / 2);
     const requested = Math.min(retryAfterMs(response, now()) ?? 0, MAX_RETRY_DELAY_MS);
-    const waitMs = Math.max(jittered, requested);
+    const waitMs = Math.round(Math.max(backoff / 2, requested) + spread);
     if (now() + waitMs - start > EXCHANGE_RETRY_BUDGET_MS) break;
     log(
       `Docker STS exchange refused (HTTP ${response.status})${refusalDetail(response)}; ` +
