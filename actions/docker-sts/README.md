@@ -12,6 +12,17 @@ matching [Docker STS policy](https://github.com/tempoxyz/docker-sts#policies).
 The action returns one output, `token`. Use it as the Docker Hub password with
 `tempoxyz` as the username.
 
+If Docker STS refuses the exchange with a response marked retryable (HTTP
+503 with `"retryable": true`), the action retries up to three times within
+three minutes, waiting at least as long as the `Retry-After` header asks plus
+a random delay, so jobs refused together don't retry at the same moment.
+Docker STS marks only failures where Docker Hub cannot have issued a token,
+such as a failed Docker Hub sign-in or a token request that Docker Hub
+refused. Any other failure, including a timeout, fails the step without
+repeating the exchange, because a token may have been issued. The failure
+message includes Docker STS's error text, such as
+`Docker Hub create failed (400)`.
+
 The post step releases this job's lease on the token, including when an earlier
 step fails. Docker STS revokes the token when the last lease is released. The
 action warns and relies on token expiry if the service omits the lease or if

@@ -29,6 +29,7 @@ function setup(t, responses, overrides = {}) {
   };
   const calls = [];
   const masks = [];
+  const sleeps = [];
   const send = async (url, options, body) => {
     calls.push({ url: url.href, ...options, ...(body === undefined ? {} : { body }) });
     const response = responses[calls.length - 1];
@@ -37,7 +38,9 @@ function setup(t, responses, overrides = {}) {
   };
 
   return {
-    run: () => exchange(env, send, (mask) => masks.push(mask)),
+    run: () => exchange(env, send, (mask) => masks.push(mask), async (ms) => sleeps.push(ms), {
+      random: () => 0.5,
+    }),
     post: (stateOverrides) => release({
       ...env,
       ...Object.fromEntries(readFileSync(state, "utf8").trim().split("\n")
@@ -46,6 +49,7 @@ function setup(t, responses, overrides = {}) {
     }, send, (message) => masks.push(message), async () => {}),
     calls,
     masks,
+    sleeps,
     output: () => readFileSync(output, "utf8"),
     state: () => readFileSync(state, "utf8"),
   };
@@ -109,6 +113,74 @@ test("reports an STS refusal without logging its body or repeating the mint", as
   await assert.rejects(action.run(), { message: "Docker STS exchange failed (HTTP 503)" });
   assert.equal(action.calls.length, 2);
   assert.equal(action.output(), "");
+});
+
+const refusal = (status, error, { retryable, retryAfter } = {}) => ({
+  status,
+  headers: retryAfter === undefined ? {} : { "retry-after": retryAfter },
+  body: JSON.stringify({ error, ...(retryable ? { retryable: true } : {}) }),
+});
+const signInRefusal = refusal(
+  503,
+  "unable to issue Docker Hub token: Docker Hub otp failed (429)",
+  { retryable: true, retryAfter: "30" },
+);
+
+test("retries a retryable refusal after the requested delay and publishes the token", async (t) => {
+  const action = setup(t, [
+    ok({ value: jwt }),
+    signInRefusal,
+    signInRefusal,
+    ok({ token, lease_id, username: "tempoxyz" }),
+  ]);
+
+  await action.run();
+  assert.equal(action.calls.length, 4);
+  assert.deepEqual(action.sleeps, [31_250, 32_500]);
+  assert.equal(action.output(), `token=${token}\n`);
+  assert.match(action.masks[1], /^Docker STS exchange refused \(HTTP 503\): .*otp failed \(429\); retrying in 31250ms \(retry 1\/3\)\.$/);
+});
+
+test("backs off without a requested delay and stops after three retries", async (t) => {
+  const refused = refusal(503, "unable to issue Docker Hub token: Docker Hub create failed (403)", {
+    retryable: true,
+  });
+  const action = setup(t, [ok({ value: jwt }), refused, refused, refused, refused]);
+
+  await assert.rejects(action.run(), {
+    message: "Docker STS exchange failed (HTTP 503): unable to issue Docker Hub token: Docker Hub create failed (403)",
+  });
+  assert.equal(action.calls.length, 5);
+  assert.deepEqual(action.sleeps, [3_750, 7_500, 15_000]);
+  assert.equal(action.output(), "");
+});
+
+for (const [name, response] of [
+  ["a non-retryable 502", refusal(502, "unable to issue Docker Hub token: Docker Hub create failed (400)")],
+  ["a paused service", refusal(503, "Docker STS provisioning is paused")],
+  ["a 503 that is not JSON", { status: 503, headers: { "retry-after": "1" }, body: "retryable: true" }],
+]) {
+  test(`does not repeat the exchange after ${name}`, async (t) => {
+    const action = setup(t, [ok({ value: jwt }), response, ok({ token, lease_id })]);
+
+    await assert.rejects(action.run(), /Docker STS exchange failed \(HTTP 50[23]\)/);
+    assert.equal(action.calls.length, 2);
+    assert.deepEqual(action.sleeps, []);
+  });
+}
+
+test("does not repeat the exchange after a request error", async (t) => {
+  const action = setup(t, [ok({ value: jwt }), new Error("HTTPS request timed out"), ok({ token })]);
+
+  await assert.rejects(action.run(), /timed out/);
+  assert.equal(action.calls.length, 2);
+  assert.deepEqual(action.sleeps, []);
+});
+
+test("reports the STS error text only when it is a short plain line", async (t) => {
+  const action = setup(t, [ok({ value: jwt }), refusal(502, "line one\n::error::injected")]);
+
+  await assert.rejects(action.run(), { message: "Docker STS exchange failed (HTTP 502)" });
 });
 
 test("rejects an unsafe output without emitting a workflow command", async (t) => {

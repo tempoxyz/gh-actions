@@ -1,10 +1,17 @@
 const { appendFileSync } = require("node:fs");
 const { request } = require("../cloudflare-sts/http.cjs");
+const { retryAfterMs } = require("../cloudflare-sts/retry.cjs");
 
 const host = "dkr-sts.tempoxyz.org";
 const policyPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const leaseIdPattern = new RegExp(`^${uuid}\\.${uuid}$`, "i");
+// Docker STS marks a refusal retryable only when Docker Hub cannot have
+// issued a token, so another exchange cannot leave a second one behind.
+const MAX_EXCHANGE_RETRIES = 3;
+const MIN_RETRY_DELAY_MS = 5_000;
+const MAX_RETRY_DELAY_MS = 60_000;
+const EXCHANGE_RETRY_BUDGET_MS = 180_000;
 
 function exchangeUrl(policy) {
   const url = new URL(`https://${host}/sts/exchange`);
@@ -12,9 +19,31 @@ function exchangeUrl(policy) {
   return url;
 }
 
+// The STS's error text, when it is a short line of plain text.
+function refusalDetail(response) {
+  try {
+    const message = JSON.parse(response.body)?.error;
+    if (typeof message === "string" && /^[A-Za-z0-9 ():,.'_-]{1,200}$/.test(message)) {
+      return `: ${message}`;
+    }
+  } catch {
+    // Report only the status for anything else.
+  }
+  return "";
+}
+
+function retryableRefusal(response) {
+  if (response.status !== 503) return false;
+  try {
+    return JSON.parse(response.body)?.retryable === true;
+  } catch {
+    return false;
+  }
+}
+
 function parseResponse(response, label) {
   if (response.status !== 200) {
-    throw new Error(`${label} failed (HTTP ${response.status})`);
+    throw new Error(`${label} failed (HTTP ${response.status})${refusalDetail(response)}`);
   }
   try {
     return JSON.parse(response.body);
@@ -54,7 +83,13 @@ async function githubOidc(env, send, log) {
   return oidc;
 }
 
-async function exchange(env = process.env, send = request, log = console.log) {
+async function exchange(
+  env = process.env,
+  send = request,
+  log = console.log,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  { now = Date.now, random = Math.random } = {},
+) {
   const policy = env.INPUT_POLICY || "";
   if (!policyPattern.test(policy)) {
     throw new Error(
@@ -73,12 +108,31 @@ async function exchange(env = process.env, send = request, log = console.log) {
   const oidc = await githubOidc(env, send, log);
   const url = exchangeUrl(policy);
   url.searchParams.set("ttl", ttl);
-  // A failed response can follow a successful mint, so send the exchange once.
-  const response = await send(url, {
-    method: "POST",
-    headers: { authorization: `Bearer ${oidc}` },
-    timeoutMs: 60_000,
-  });
+  // A failed response can follow a successful mint, so repeat the exchange
+  // only when the STS says no token was issued. A request error is final.
+  const start = now();
+  let response;
+  for (let retries = 0; ; retries += 1) {
+    response = await send(url, {
+      method: "POST",
+      headers: { authorization: `Bearer ${oidc}` },
+      timeoutMs: 60_000,
+    });
+    if (!retryableRefusal(response) || retries >= MAX_EXCHANGE_RETRIES) break;
+    // Equal jitter over the backoff, and never sooner than the STS asks. When
+    // Retry-After sets the wait, jitter on top of it so jobs refused together
+    // don't retry in step.
+    const backoff = Math.min(MIN_RETRY_DELAY_MS * 2 ** retries, MAX_RETRY_DELAY_MS);
+    const spread = random() * (backoff / 2);
+    const requested = Math.min(retryAfterMs(response, now()) ?? 0, MAX_RETRY_DELAY_MS);
+    const waitMs = Math.round(Math.max(backoff / 2, requested) + spread);
+    if (now() + waitMs - start > EXCHANGE_RETRY_BUDGET_MS) break;
+    log(
+      `Docker STS exchange refused (HTTP ${response.status})${refusalDetail(response)}; ` +
+        `retrying in ${waitMs}ms (retry ${retries + 1}/${MAX_EXCHANGE_RETRIES}).`,
+    );
+    await sleep(waitMs);
+  }
   const lease = parseResponse(response, "Docker STS exchange");
   const token = lease?.token;
   const leaseId = lease?.lease_id;
