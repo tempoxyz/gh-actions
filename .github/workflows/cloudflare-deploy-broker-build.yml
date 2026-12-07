@@ -88,13 +88,8 @@ on:
         required: false
         type: boolean
         default: false
-      dockerhub-oidc-connection-id:
-        description: "Docker Hub OIDC connection with read/write access to private Tempo repositories. With publish-container-image, set this or docker-sts-policy, not both"
-        required: false
-        type: string
-        default: ""
       docker-sts-policy:
-        description: "Docker STS policy (tempoxyz/docker-sts, policies/<repository>-<id>/<policy>.json) that admits this job and can push to docker.io/tempoxyz/<container name>. With publish-container-image, set this or dockerhub-oidc-connection-id, not both. The build requests a 60-minute token after build-command, immediately before docker buildx build --push, and the Docker STS action's post step revokes it when the job ends, so it lives from just before the image build until the end of the job, at most 60 minutes. The token must outlive docker buildx build --push: the build fails if the image build and push take more than 55 minutes, rather than push with an expired token. The policy must allow 60 minutes (maxTtlSeconds 3600), and must grant public pulls (*/*/public) if the Dockerfile builds from Docker Hub images, since the build pulls them with the token"
+        description: "Docker STS policy (tempoxyz/docker-sts, policies/<repository>-<id>/<policy>.json) that admits this job and can push to docker.io/tempoxyz/<container name>. Required with publish-container-image. The build requests a 60-minute token after build-command, immediately before docker buildx build --push, and the Docker STS action's post step revokes it when the job ends, so it lives from just before the image build until the end of the job, at most 60 minutes. The token must outlive docker buildx build --push: the build fails if the image build and push take more than 55 minutes, rather than push with an expired token. The policy must allow 60 minutes (maxTtlSeconds 3600), and must grant public pulls (*/*/public) if the Dockerfile builds from Docker Hub images, since the build pulls them with the token"
         required: false
         type: string
         default: ""
@@ -119,7 +114,7 @@ on:
         type: string
         default: ""
       timeout-minutes:
-        description: "Build job timeout in minutes, from 1 to 120. Raise it for slow builds, such as a Container image that compiles from source. With dockerhub-oidc-connection-id, a published Container image's Docker Hub token lasts this long too; a docker-sts-policy token lasts at most 60 minutes, whatever the timeout"
+        description: "Build job timeout in minutes, from 1 to 120. Raise it for slow builds, such as a Container image that compiles from source. A published Container image's docker-sts-policy token lasts at most 60 minutes, whatever the timeout"
         required: false
         type: number
         default: 15
@@ -420,7 +415,6 @@ jobs:
           DISPATCH_NAMESPACE: ${{ inputs.dispatch-namespace }}
           D1_MIGRATIONS_DIRECTORY: ${{ inputs.d1-migrations-directory }}
           PUBLISH_CONTAINER_IMAGE: ${{ inputs.publish-container-image }}
-          DOCKERHUB_OIDC_CONNECTION_ID: ${{ inputs.dockerhub-oidc-connection-id }}
           DOCKER_STS_POLICY: ${{ inputs.docker-sts-policy }}
           ARTIFACT_NAME: ${{ inputs.artifact-name }}
           INSTALL_FILTER: ${{ inputs.install-filter }}
@@ -457,7 +451,6 @@ jobs:
           [[ "${DISPATCH_NAMESPACE}" =~ ^$|^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]
           [[ "${D1_MIGRATIONS_DIRECTORY}" =~ ^$|${safe_path}$ ]]
           [[ "${PUBLISH_CONTAINER_IMAGE}" =~ ^(true|false)$ ]]
-          [[ "${DOCKERHUB_OIDC_CONNECTION_ID}" =~ ^$|^[0-9a-fA-F-]{36}$ ]]
           [[ "${ARTIFACT_NAME}" =~ ^[a-z0-9]([a-z0-9-]{0,62})$ ]]
           test -d "${WORKING_DIRECTORY}"
           if [[ -z "${BUILD_COMMAND:-}" ]]; then
@@ -514,21 +507,9 @@ jobs:
             exit 1
           fi
           if [[ "${PUBLISH_CONTAINER_IMAGE}" == "true" ]]; then
-            if [[ -n "${DOCKER_STS_POLICY}" && -n "${DOCKERHUB_OIDC_CONNECTION_ID}" ]] ||
-              [[ -z "${DOCKER_STS_POLICY}" && -z "${DOCKERHUB_OIDC_CONNECTION_ID}" ]]; then
-              echo "::error::publish-container-image needs exactly one of docker-sts-policy and dockerhub-oidc-connection-id" >&2
+            if [[ -z "${DOCKER_STS_POLICY}" ]]; then
+              echo "::error::publish-container-image needs docker-sts-policy" >&2
               exit 1
-            fi
-            # A Docker STS token is requested for a fixed 60 minutes just before
-            # the image build, which the image step keeps the build and push
-            # inside, so it needs no lifetime from here.
-            if [[ -n "${DOCKERHUB_OIDC_CONNECTION_ID}" ]]; then
-              # Docker Hub's OIDC token lasts five minutes by default, so the push
-              # at the end of a longer image build would fail. It lasts as long as
-              # the job may instead, and at least Docker Hub's five-minute minimum.
-              # The caller's build code already runs in this job with
-              # id-token: write, so it could exchange its own OIDC token for one.
-              echo "dockerhub-token-lifetime=$(( TIMEOUT_MINUTES * 60 > 300 ? TIMEOUT_MINUTES * 60 : 300 ))" >> "${GITHUB_OUTPUT}"
             fi
           elif [[ -n "${DOCKER_STS_POLICY}" ]]; then
             echo "::error::docker-sts-policy is set, but publish-container-image is not true" >&2
@@ -782,23 +763,14 @@ jobs:
           if (( ${#names[@]} > 0 )); then echo "build-environment sets ${names[*]}"; fi
           bash --noprofile --norc -eo pipefail -c "${BUILD_COMMAND}"
 
-      - name: Log in to Docker Hub via OIDC
-        if: ${{ !inputs.check-only && inputs.publish-container-image && inputs.dockerhub-oidc-connection-id != '' }}
-        uses: $/vendor/docker/login-action
-        env:
-          DOCKERHUB_OIDC_CONNECTIONID: ${{ inputs.dockerhub-oidc-connection-id }}
-          DOCKERHUB_OIDC_EXPIREIN: ${{ steps.validate.outputs.dockerhub-token-lifetime }}
-        with:
-          username: tempoxyz
-
       # The token is requested here, after build-command, so the long part of a
       # build doesn't count against its 60 minutes, and the image step gives
       # docker buildx build --push 55 of them. The action's post step revokes
       # it when the job ends, with a fresh OIDC token under the job's
-      # id-token: write. The policy decides what it can push. As with the OIDC
-      # connection, this adds no capability: the caller's build code already
-      # runs in this job with id-token: write, so it could exchange the job's
-      # OIDC token under the same policy itself.
+      # id-token: write. The policy decides what it can push. This adds no
+      # capability: the caller's build code already runs in this job with
+      # id-token: write, so it could exchange the job's OIDC token under the
+      # same policy itself.
       - name: Request a Docker Hub token from Docker STS
         id: docker-sts
         if: ${{ !inputs.check-only && inputs.publish-container-image && inputs.docker-sts-policy != '' }}
@@ -823,7 +795,6 @@ jobs:
           WRANGLER_CONFIG: ${{ inputs.wrangler-config }}
           WRANGLER_ENVIRONMENT: ${{ inputs.wrangler-environment }}
           CHECK_ONLY: ${{ inputs.check-only }}
-          DOCKER_STS_POLICY: ${{ inputs.docker-sts-policy }}
         run: |
           set -euo pipefail
           cd "${WORKING_DIRECTORY}"
@@ -901,7 +872,6 @@ jobs:
           // The build and push get 55 of those minutes, so they stop with a
           // clear error rather than push with an expired token.
           const stsMinutes = 55;
-          const sts = (process.env.DOCKER_STS_POLICY ?? "") !== "";
           const build = spawnSync("docker", [
             "buildx", "build",
             "--file", dockerfile,
@@ -913,8 +883,8 @@ jobs:
             "--tag", `${repository}:${tag}`,
             ...buildArgs,
             context,
-          ], { stdio: "inherit", timeout: sts ? stsMinutes * 60_000 : undefined });
-          if (sts && build.error?.code === "ETIMEDOUT") {
+          ], { stdio: "inherit", timeout: stsMinutes * 60_000 });
+          if (build.error?.code === "ETIMEDOUT") {
             throw new Error(`docker buildx build --push did not finish within ${stsMinutes} minutes of the Docker STS token request, and the token lasts 60 minutes, so it was stopped before the token could expire. Make the image build faster: build-command time doesn't count, so slow preparation can move there`);
           }
           if (build.error) throw build.error;

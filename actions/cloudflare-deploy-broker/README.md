@@ -219,30 +219,26 @@ max_instances = 20
 Image builds have no layer cache: raise `timeout-minutes` for an image that
 compiles from source.
 
-The build gets its Docker Hub credential from exactly one of these inputs:
+The build gets its Docker Hub credential from `docker-sts-policy`, a
+[Docker STS](https://github.com/tempoxyz/docker-sts#policies) policy that admits
+the build job. Its subject and `workflows[].ref` are the
+caller's, and its `jobRef` is this workflow at the commit the caller pins,
+`tempoxyz/gh-actions/.github/workflows/cloudflare-deploy-broker-build.yml@<commit-sha>`,
+so moving the pin needs a policy change first. Grant `push` on
+`tempoxyz/<container name>` alone, with `maxTtlSeconds: 3600`. The build
+pulls the Dockerfile's base images with the same token, so a Dockerfile that
+builds from Docker Hub images also needs `"*/*/public": "pull"`. Without
+`createRepositories`, an admin creates the private repository first.
 
-- `docker-sts-policy`: a [Docker STS](https://github.com/tempoxyz/docker-sts#policies)
-  policy that admits the build job. Its subject and `workflows[].ref` are the
-  caller's, and its `jobRef` is this workflow at the commit the caller pins,
-  `tempoxyz/gh-actions/.github/workflows/cloudflare-deploy-broker-build.yml@<commit-sha>`,
-  so moving the pin needs a policy change first. Grant `push` on
-  `tempoxyz/<container name>` alone, with `maxTtlSeconds: 3600`. The build
-  pulls the Dockerfile's base images with the same token, so a Dockerfile that
-  builds from Docker Hub images also needs `"*/*/public": "pull"`. Without
-  `createRepositories`, an admin creates the private repository first.
-
-  The build requests a 60-minute token after `build-command`, immediately
-  before `docker buildx build --push`, so a slow `build-command` doesn't count
-  against it. The Docker STS action's post step revokes the token when the job
-  ends, so it lives from just before the image build until the end of the job,
-  at most 60 minutes. The image build and push must finish within 55 minutes
-  of the request: past that, the build stops with an error rather than push
-  with an expired token, whatever `timeout-minutes` allows. Preparation that
-  takes longer, such as generating large files the image copies, belongs in
-  `build-command`.
-- `dockerhub-oidc-connection-id`: a Docker Hub OIDC connection. The build logs
-  in before the image build, and the token lasts as long as the job may, at
-  least five minutes.
+The build requests a 60-minute token after `build-command`, immediately
+before `docker buildx build --push`, so a slow `build-command` doesn't count
+against it. The Docker STS action's post step revokes the token when the job
+ends, so it lives from just before the image build until the end of the job,
+at most 60 minutes. The image build and push must finish within 55 minutes
+of the request: past that, the build stops with an error rather than push
+with an expired token, whatever `timeout-minutes` allows. Preparation that
+takes longer, such as generating large files the image copies, belongs in
+`build-command`.
 
 ```yaml
     uses: tempoxyz/gh-actions/.github/workflows/cloudflare-deploy-broker-build.yml@<commit-sha> # <tag>
