@@ -12,6 +12,10 @@ matching [Docker STS policy](https://github.com/tempoxyz/docker-sts#policies).
 The action returns one output, `token`. Use it as the Docker Hub password with
 `tempoxyz` as the username.
 
+Transient failures while fetching the GitHub Actions OIDC token (network errors,
+timeouts, HTTP 408/425/429, or 5xx responses) are retried with backoff before
+the Docker STS exchange runs.
+
 If Docker STS refuses the exchange with a response marked retryable (HTTP
 503 with `"retryable": true`), the action retries up to three times within
 three minutes, waiting at least as long as the `Retry-After` header asks plus
