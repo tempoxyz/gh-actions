@@ -1,6 +1,6 @@
 const { appendFileSync } = require("node:fs");
 const { request } = require("../cloudflare-sts/http.cjs");
-const { retryAfterMs } = require("../cloudflare-sts/retry.cjs");
+const { isTransientStatus, retry, retryAfterMs } = require("../cloudflare-sts/retry.cjs");
 
 const host = "dkr-sts.tempoxyz.org";
 const policyPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -68,9 +68,17 @@ async function githubOidc(env, send, log) {
     throw new Error("GitHub OIDC request URL is invalid");
   }
   oidcUrl.searchParams.set("audience", host);
-  const oidcResponse = await send(oidcUrl, {
-    headers: { authorization: `Bearer ${requestToken}` },
-  });
+  let oidcResponse;
+  try {
+    oidcResponse = await send(oidcUrl, {
+      headers: { authorization: `Bearer ${requestToken}` },
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("GitHub OIDC request")) {
+      throw error;
+    }
+    throw new Error(`GitHub OIDC request failed: ${error.message}`, { cause: error });
+  }
   const oidc = parseResponse(oidcResponse, "GitHub OIDC request")?.value;
   if (
     typeof oidc !== "string" ||
@@ -105,7 +113,18 @@ async function exchange(
   if (!env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is unavailable");
   if (!env.GITHUB_STATE) throw new Error("GITHUB_STATE is unavailable");
 
-  const oidc = await githubOidc(env, send, log);
+  const oidc = await githubOidc(
+    env,
+    (oidcUrl, options) =>
+      retry((timeoutMs) => send(oidcUrl, { ...options, timeoutMs }), {
+        label: "GitHub OIDC request",
+        isTransient: (response) => isTransientStatus(response.status),
+        now,
+        sleep,
+        random,
+      }),
+    log,
+  );
   const url = exchangeUrl(policy);
   url.searchParams.set("ttl", ttl);
   // A failed response can follow a successful mint, so repeat the exchange
@@ -113,11 +132,15 @@ async function exchange(
   const start = now();
   let response;
   for (let retries = 0; ; retries += 1) {
-    response = await send(url, {
-      method: "POST",
-      headers: { authorization: `Bearer ${oidc}` },
-      timeoutMs: 60_000,
-    });
+    try {
+      response = await send(url, {
+        method: "POST",
+        headers: { authorization: `Bearer ${oidc}` },
+        timeoutMs: 60_000,
+      });
+    } catch (error) {
+      throw new Error(`Docker STS exchange failed: ${error.message}`, { cause: error });
+    }
     if (!retryableRefusal(response) || retries >= MAX_EXCHANGE_RETRIES) break;
     // Equal jitter over the backoff, and never sooner than the STS asks. When
     // Retry-After sets the wait, jitter on top of it so jobs refused together

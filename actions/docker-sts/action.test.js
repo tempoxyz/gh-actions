@@ -63,6 +63,7 @@ test("requests the Docker STS audience and publishes only the masked OAT", async
     {
       url: "https://oidc.example/token?api-version=2.0&audience=dkr-sts.tempoxyz.org",
       headers: { authorization: "Bearer request-token" },
+      timeoutMs: 10_000,
     },
     {
       url: "https://dkr-sts.tempoxyz.org/sts/exchange?identity=publish-image&ttl=15m",
@@ -169,10 +170,49 @@ for (const [name, response] of [
   });
 }
 
+test("retries transient GitHub OIDC failures before exchanging for a token", async (t) => {
+  const action = setup(t, [
+    new Error("HTTPS request failed"),
+    new Error("HTTPS request timed out"),
+    { status: 503, body: "unavailable" },
+    ok({ value: jwt }),
+    ok({ token, lease_id, username: "tempoxyz" }),
+  ]);
+
+  await action.run();
+  assert.deepEqual(action.calls.map((call) => new URL(call.url).hostname), [
+    "oidc.example",
+    "oidc.example",
+    "oidc.example",
+    "oidc.example",
+    "dkr-sts.tempoxyz.org",
+  ]);
+  assert.deepEqual(action.sleeps, [1_000, 2_000, 4_000]);
+  assert.equal(action.output(), `token=${token}\n`);
+});
+
+test("stops after a permanent GitHub OIDC rejection without retrying", async (t) => {
+  const action = setup(t, [{ status: 401, body: "sensitive upstream text" }]);
+
+  await assert.rejects(action.run(), { message: "GitHub OIDC request failed (HTTP 401)" });
+  assert.equal(action.calls.length, 1);
+  assert.deepEqual(action.sleeps, []);
+  assert.equal(action.output(), "");
+});
+
+test("reports GitHub OIDC transport failures after exhausting retries without calling Docker STS", async (t) => {
+  const action = setup(t, Array.from({ length: 6 }, () => new Error("HTTPS request failed")));
+
+  await assert.rejects(action.run(), { message: "GitHub OIDC request failed: HTTPS request failed" });
+  assert.equal(action.calls.length, 6);
+  assert.deepEqual(action.sleeps, [1_000, 2_000, 4_000, 8_000, 16_000]);
+  assert.equal(action.output(), "");
+});
+
 test("does not repeat the exchange after a request error", async (t) => {
   const action = setup(t, [ok({ value: jwt }), new Error("HTTPS request timed out"), ok({ token })]);
 
-  await assert.rejects(action.run(), /timed out/);
+  await assert.rejects(action.run(), { message: "Docker STS exchange failed: HTTPS request timed out" });
   assert.equal(action.calls.length, 2);
   assert.deepEqual(action.sleeps, []);
 });
