@@ -498,7 +498,7 @@ test("installAegis runs each platform's install sequence and retries where the s
   const linuxExtract = path.join("/runner/temp", "aegis-package");
   assert.deepEqual(unpacked.calls.map((call) => [call.command, ...call.args]), [
     ["dpkg-deb", "--extract", "/tmp/aegis.deb", linuxExtract],
-    ["sudo", "cp", "-R", "--", path.join(linuxExtract, "."), "/"],
+    ["sudo", "cp", "-R", "--", "/runner/temp/aegis-package/.", "/"],
     ["/usr/bin/aegis", "install", "--config", "/tmp/install.json"],
   ]);
 

@@ -74,7 +74,9 @@ async function installAegis({
       const extract = path.join(env.RUNNER_TEMP || os.tmpdir(), "aegis-package");
       mkdir(extract);
       runCommand(spawn, "dpkg-deb", ["--extract", packagePath, extract]);
-      runCommand(spawn, "sudo", ["cp", "-R", "--", path.join(extract, "."), "/"]);
+      // Copy the directory's contents into /. Build "<extract>/." by hand:
+      // path.join drops the trailing "." and cp would copy the directory itself.
+      runCommand(spawn, "sudo", ["cp", "-R", "--", `${extract}/.`, "/"]);
       await retry("aegis install", () => runCommand(spawn, layout.binary, ["install", "--config", configPath]));
       return layout;
     }
