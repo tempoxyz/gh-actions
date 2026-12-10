@@ -32,12 +32,14 @@ Supported runners are Linux, Windows, and macOS on X64 or ARM64. Aegis v0.4.0
 restores Intel macOS artifacts; macOS X64 runners use the `macos-amd64.tar.gz`
 CLI package with the same checksum and provenance verification as other targets.
 
-Linux installs the verified `.deb` directly with `dpkg --install`, avoiding
-APT's package-index processing and post-install hooks when dependencies are
-already present. If that fails, the action falls back to the existing bounded,
-retried APT installation so runners with missing dependencies remain supported.
-Both paths retain package maintainer scripts and `aegis install --config` for
-certificate, configuration, and service setup.
+On Linux runners that already have the package's dependencies (`nftables`,
+`systemd` and `ca-certificates`), the action unpacks the verified `.deb`'s files into place
+with `dpkg-deb --fsys-tarfile` and a root `tar` instead of running `dpkg`. Loading dpkg's database takes about 8 seconds on some runner images,
+and the package's maintainer scripts only record systemd unit state that
+`aegis install` and `aegis uninstall` manage themselves. Runners missing a
+dependency install with `dpkg --install`, falling back to the bounded, retried
+APT installation when dpkg reports unmet dependencies. Every path then runs
+`aegis install --config` for certificate, configuration, and service setup.
 
 This release honors effective Socket `pendingScan` actions of `ignore` or
 `monitor`, including `alertPriorities` overrides, without requiring complete
