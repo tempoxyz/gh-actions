@@ -155,10 +155,9 @@ runs:
         # whose database load dominates setup on some images. Others install
         # through dpkg, then APT when dpkg reports unmet dependencies.
         if [ -x /usr/sbin/nft ] && [ -x /usr/bin/systemctl ] && [ -f /etc/ssl/certs/ca-certificates.crt ]; then
-          extract="$RUNNER_TEMP/aegis-package"
-          mkdir -p "$extract"
-          dpkg-deb --extract "$AEGIS_PACKAGE" "$extract"
-          sudo cp -R -- "$extract/." /
+          # Root tar keeps the archive's modes regardless of umask, leaves
+          # existing directories' metadata alone and follows merged-/usr links.
+          dpkg-deb --fsys-tarfile "$AEGIS_PACKAGE" | sudo tar -x -f - -C / --no-overwrite-dir --keep-directory-symlink
         elif ! sudo dpkg --install "$AEGIS_PACKAGE"; then
           echo "Direct Aegis package installation failed; retrying with APT to resolve dependencies."
           retry sudo apt-get -o Acquire::Retries=0 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 install -y "$AEGIS_PACKAGE"

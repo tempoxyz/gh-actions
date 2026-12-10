@@ -464,7 +464,7 @@ test("GitHub CLI retries carry up to 25% jitter", () => {
   assert.deepEqual(delays, [1250, 2500]);
 });
 
-const { installAegis } = require("./install.cjs");
+const { installAegis, UNPACK_LINUX_PACKAGE } = require("./install.cjs");
 const { downloadAndVerify, ghEnvironment } = require("./download.cjs");
 const { prepareConfiguration } = require("./token-provider.cjs");
 
@@ -495,10 +495,8 @@ test("installAegis runs each platform's install sequence and retries where the s
   const unpacked = fakeSpawn();
   const unpackedLayout = await installAegis({ platform: "linux", packagePath: "/tmp/aegis.deb", configPath: "/tmp/install.json", env, spawn: unpacked.spawn, sleep, mkdir, exists: () => true });
   assert.deepEqual(unpackedLayout, { binary: "/usr/bin/aegis", report: "/var/log/aegis/service.jsonl" });
-  const linuxExtract = path.join("/runner/temp", "aegis-package");
   assert.deepEqual(unpacked.calls.map((call) => [call.command, ...call.args]), [
-    ["dpkg-deb", "--extract", "/tmp/aegis.deb", linuxExtract],
-    ["sudo", "cp", "-R", "--", `${linuxExtract}/.`, "/"],
+    ["bash", "-c", UNPACK_LINUX_PACKAGE, "bash", "/tmp/aegis.deb"],
     ["/usr/bin/aegis", "install", "--config", "/tmp/install.json"],
   ]);
 
@@ -532,7 +530,7 @@ test("installAegis runs each platform's install sequence and retries where the s
   assert.equal(windows.calls[0].env.AEGIS_PACKAGE, "C:\\t\\aegis.zip");
   assert.equal(windows.calls[0].env.AEGIS_DIRECTORY, "C:\\Program Files\\Aegis");
   assert.deepEqual(windows.calls[1], { command: "C:\\Program Files\\Aegis\\aegis.exe", args: ["install", "--config", "C:\\t\\install.json"], env: undefined });
-  assert.deepEqual(made, [linuxExtract, extracted, "C:\\Program Files\\Aegis"]);
+  assert.deepEqual(made, [extracted, "C:\\Program Files\\Aegis"]);
 
   // A command that keeps failing surfaces after the third attempt.
   const stuck = fakeSpawn({ "/usr/bin/aegis install": 3 });
@@ -552,12 +550,12 @@ test("Linux uses dpkg only when a dependency is missing", async () => {
   assert.deepEqual(missingNft.calls.map((call) => [call.command, call.args[0]]), [["sudo", "dpkg"], ["/usr/bin/aegis", "install"]]);
 
   // A failed unpack never falls through to starting Aegis.
-  const failedCopy = fakeSpawn({ "sudo cp": 1 });
+  const failedCopy = fakeSpawn({ "bash -c": 1 });
   await assert.rejects(
     installAegis({ platform: "linux", packagePath: "/tmp/aegis.deb", configPath: "/tmp/install.json", spawn: failedCopy.spawn, exists: () => true, mkdir: () => {} }),
-    /sudo cp exited with status 1/,
+    /bash -c exited with status 1/,
   );
-  assert.deepEqual(failedCopy.calls.map((call) => call.command), ["dpkg-deb", "sudo"]);
+  assert.deepEqual(failedCopy.calls.map((call) => call.command), ["bash"]);
 });
 
 test("Linux skips APT on successful direct installation and never starts Aegis after failed dependency repair", async () => {

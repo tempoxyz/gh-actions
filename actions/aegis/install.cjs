@@ -8,6 +8,8 @@ const INSTALL_ATTEMPTS = 3;
 // Files provided by the Linux package's dependencies (nftables, systemd and
 // ca-certificates). Unpacking the package skips dpkg's dependency check, so
 // only runners that already have them take that path.
+const UNPACK_LINUX_PACKAGE =
+  'set -o pipefail; dpkg-deb --fsys-tarfile "$1" | sudo tar -x -f - -C / --no-overwrite-dir --keep-directory-symlink';
 const LINUX_DEPENDENCIES = ["/usr/sbin/nft", "/usr/bin/systemctl", "/etc/ssl/certs/ca-certificates.crt"];
 const defaultSleep = (delay) => new Promise((resolve) => setTimeout(resolve, delay));
 
@@ -71,12 +73,9 @@ async function installAegis({
       // database dominates setup on some runner images (about 8 seconds),
       // and its maintainer scripts only record unit state for an installation
       // that `aegis install` creates and `aegis uninstall` removes anyway.
-      const extract = path.join(env.RUNNER_TEMP || os.tmpdir(), "aegis-package");
-      mkdir(extract);
-      runCommand(spawn, "dpkg-deb", ["--extract", packagePath, extract]);
-      // Copy the directory's contents into /. Build "<extract>/." by hand:
-      // path.join drops the trailing "." and cp would copy the directory itself.
-      runCommand(spawn, "sudo", ["cp", "-R", "--", `${extract}/.`, "/"]);
+      // Root tar keeps the archive's modes regardless of umask, leaves
+      // existing directories' metadata alone and follows merged-/usr links.
+      runCommand(spawn, "bash", ["-c", UNPACK_LINUX_PACKAGE, "bash", packagePath]);
       await retry("aegis install", () => runCommand(spawn, layout.binary, ["install", "--config", configPath]));
       return layout;
     }
@@ -120,4 +119,4 @@ async function installAegis({
   return layout;
 }
 
-module.exports = { INSTALL_ATTEMPTS, LAYOUTS, LINUX_DEPENDENCIES, installAegis, retrying, runCommand };
+module.exports = { INSTALL_ATTEMPTS, LAYOUTS, LINUX_DEPENDENCIES, UNPACK_LINUX_PACKAGE, installAegis, retrying, runCommand };

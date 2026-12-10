@@ -33,9 +33,8 @@ restores Intel macOS artifacts; macOS X64 runners use the `macos-amd64.tar.gz`
 CLI package with the same checksum and provenance verification as other targets.
 
 On Linux runners that already have the package's dependencies (`nftables`,
-`systemd` and `ca-certificates`), the action unpacks the verified `.deb` with
-`dpkg-deb --extract` and copies its files into place instead of running
-`dpkg`. Loading dpkg's database takes about 8 seconds on some runner images,
+`systemd` and `ca-certificates`), the action unpacks the verified `.deb`'s files into place
+with `dpkg-deb --fsys-tarfile` and a root `tar` instead of running `dpkg`. Loading dpkg's database takes about 8 seconds on some runner images,
 and the package's maintainer scripts only record systemd unit state that
 `aegis install` and `aegis uninstall` manage themselves. Runners missing a
 dependency install with `dpkg --install`, falling back to the bounded, retried
