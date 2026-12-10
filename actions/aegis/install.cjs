@@ -4,6 +4,11 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
 const INSTALL_ATTEMPTS = 3;
+
+// Files provided by the Linux package's dependencies (nftables, systemd and
+// ca-certificates). Unpacking the package skips dpkg's dependency check, so
+// only runners that already have them take that path.
+const LINUX_DEPENDENCIES = ["/usr/sbin/nft", "/usr/bin/systemctl", "/etc/ssl/certs/ca-certificates.crt"];
 const defaultSleep = (delay) => new Promise((resolve) => setTimeout(resolve, delay));
 
 // Where each platform's package puts the binary and the service audit log.
@@ -53,6 +58,7 @@ async function installAegis({
   spawn = spawnSync,
   sleep,
   mkdir = (directory) => fs.mkdirSync(directory, { recursive: true }),
+  exists = fs.existsSync,
 } = {}) {
   if (!packagePath || !configPath) throw new Error("Aegis package and configuration paths are required");
   const layout = LAYOUTS[platform]?.(env);
@@ -60,8 +66,20 @@ async function installAegis({
   const retry = (description, operation) => retrying(description, operation, { sleep });
 
   if (platform === "linux") {
-    // Hosted runners already have Aegis's dependencies. Avoid APT's package
-    // index and post-install hooks, but retain dependency repair on other images.
+    if (LINUX_DEPENDENCIES.every((file) => exists(file))) {
+      // Unpack the package's files instead of running dpkg. Loading dpkg's
+      // database dominates setup on some runner images (about 8 seconds),
+      // and its maintainer scripts only record unit state for an installation
+      // that `aegis install` creates and `aegis uninstall` removes anyway.
+      const extract = path.join(env.RUNNER_TEMP || os.tmpdir(), "aegis-package");
+      mkdir(extract);
+      runCommand(spawn, "dpkg-deb", ["--extract", packagePath, extract]);
+      runCommand(spawn, "sudo", ["cp", "-R", "--", path.join(extract, "."), "/"]);
+      await retry("aegis install", () => runCommand(spawn, layout.binary, ["install", "--config", configPath]));
+      return layout;
+    }
+    // A runner without the package's dependencies installs through dpkg, then
+    // APT when dpkg reports unmet dependencies.
     try {
       runCommand(spawn, "sudo", ["dpkg", "--install", packagePath]);
     } catch {
@@ -100,4 +118,4 @@ async function installAegis({
   return layout;
 }
 
-module.exports = { INSTALL_ATTEMPTS, LAYOUTS, installAegis, retrying, runCommand };
+module.exports = { INSTALL_ATTEMPTS, LAYOUTS, LINUX_DEPENDENCIES, installAegis, retrying, runCommand };
