@@ -539,20 +539,20 @@ jobs:
       - if: ${{ steps.validate.outputs.package-manager == 'pnpm' && inputs.install-filter == '' }}
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
           cache: pnpm
           cache-dependency-path: ${{ inputs.install-directory || inputs.working-directory }}/pnpm-lock.yaml
 
       - if: ${{ steps.validate.outputs.package-manager == 'pnpm' && inputs.install-filter != '' }}
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
           package-manager-cache: false
 
       - if: ${{ steps.validate.outputs.package-manager != 'pnpm' }}
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
           package-manager-cache: false
 
       - name: Prepare build cache
