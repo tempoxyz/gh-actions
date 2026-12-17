@@ -85830,8 +85830,8 @@ function installAgentBravo(configStr_1) {
 }
 function installMacosAgent(configStr) {
     return install_agent_awaiter(this, void 0, void 0, function* () {
-        const token = lib_core.getInput("token", { required: true });
-        const auth = `token ${token}`;
+        // GHES job tokens are scoped to the appliance; the pinned release is public.
+        const auth = isGHES() ? undefined : `token ${lib_core.getInput("token", { required: true })}`;
         try {
             // Create working directory
             lib_core.info("Creating /opt/step-security directory...");

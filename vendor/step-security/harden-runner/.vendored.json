@@ -12,6 +12,7 @@
   "transforms": [
     "package.json:devDependencies",
     "vendor/patches/harden-runner-enterprise-cloud.patch",
-    "vendor/patches/harden-runner-ghes-job-summary.patch"
+    "vendor/patches/harden-runner-ghes-job-summary.patch",
+    "vendor/patches/harden-runner-ghes-macos-download.patch"
   ]
 }
