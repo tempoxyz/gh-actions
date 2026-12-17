@@ -14,10 +14,12 @@ const {
   requiredInput,
   valid,
 } = require("../cloudflare-deploy-broker/github.cjs");
+const { requireCallerOrg } = require("../caller-org.cjs");
 const { request } = require("../cloudflare-deploy-broker/request.cjs");
 const { requestDeployment } = require("../cloudflare-deploy-broker/retry.cjs");
 
 async function main() {
+  requireCallerOrg("cloudflare-deploy-broker");
   const deploymentId = requiredInput("deployment-id", /^[a-z][a-z0-9-]{0,62}$/);
   const accountId = requiredInput("account-id", /^[0-9a-f]{32}$/);
   const workerName = requiredInput(

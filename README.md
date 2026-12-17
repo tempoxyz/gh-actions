@@ -40,6 +40,15 @@ Reusable GitHub Actions for the Tempo organization.
 | [`cloudflare-deploy-broker-delete-preview`](actions/cloudflare-deploy-broker-delete-preview) | Delete a closed pull request's Cloudflare Preview through the deploy broker |
 | [`cloudflare-deploy-broker-promote`](actions/cloudflare-deploy-broker-promote) | Promote or roll back a staged Worker rollout through the deploy broker |
 
+### Caller organizations
+
+Actions that exchange the job's GitHub OIDC token with a Tempo service check the
+repository owner first, against the organizations that service accepts
+([`actions/caller-org.cjs`](actions/caller-org.cjs), mirrored from each service's
+allowlist). Outside them, such as in a fork in another account, the token actions
+fail before requesting a token, and `secure-runner` and `harden-runner` skip the
+exchange and fall back as they do on fork pull requests.
+
 ### Installer verification
 
 Every tool these actions and workflows download is verified with the strongest proof its

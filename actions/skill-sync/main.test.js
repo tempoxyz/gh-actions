@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { check, readTree, sync } = require("./main.js");
+const { check, readTree, sourceMinter, sync } = require("./main.js");
 const { renderLock } = require("./skills.js");
 
 const DOCS = "---\nname: tempo-docs\ndescription: Read Tempo docs.\n---\n# Docs\n";
@@ -248,4 +248,11 @@ test("readTree rejects symlinks in generated copies", (t) => {
   fs.writeFileSync(path.join(root, "skill/SKILL.md"), "x");
   fs.symlinkSync("SKILL.md", path.join(root, "skill/link.md"));
   assert.throws(() => readTree(path.join(root, "skill")), /only regular files are allowed/);
+});
+
+test("sync mints private-source tokens only for organizations github-sts accepts", () => {
+  const oidc = { ACTIONS_ID_TOKEN_REQUEST_TOKEN: "t", ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token", GITHUB_SERVER_URL: "https://github.com" };
+  const options = { policy: "skill-sync-read", host: "gh-sts.tempoxyz.net" };
+  assert.notEqual(sourceMinter({ ...options, env: { ...oidc, GITHUB_REPOSITORY_OWNER_ID: "211589300" } }), null);
+  assert.equal(sourceMinter({ ...options, env: { ...oidc, GITHUB_REPOSITORY_OWNER_ID: "123456789" } }), null);
 });

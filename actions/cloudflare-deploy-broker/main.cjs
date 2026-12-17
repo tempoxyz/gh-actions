@@ -13,6 +13,7 @@ const {
 } = require("./github.cjs");
 const { request } = require("./request.cjs");
 const { requestDeployment } = require("./retry.cjs");
+const { requireCallerOrg } = require("../caller-org.cjs");
 const { isGitHubEnterpriseServer } = require("../github-server.cjs");
 
 // GitHub Enterprise Server can't attest artifacts, so its trusted builder
@@ -24,6 +25,7 @@ const ARTIFACT_SOURCES = {
 };
 
 async function main() {
+  requireCallerOrg("cloudflare-deploy-broker");
   const deploymentId = requiredInput("deployment-id", /^[a-z][a-z0-9-]{0,62}$/);
   const source = isGitHubEnterpriseServer(process.env.GITHUB_SERVER_URL)
     ? ARTIFACT_SOURCES.enterprise

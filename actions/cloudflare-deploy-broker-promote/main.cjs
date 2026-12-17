@@ -13,12 +13,14 @@ const {
   required,
   requiredInput,
 } = require("../cloudflare-deploy-broker/github.cjs");
+const { requireCallerOrg } = require("../caller-org.cjs");
 const { request } = require("../cloudflare-deploy-broker/request.cjs");
 const { requestDeployment } = require("../cloudflare-deploy-broker/retry.cjs");
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 async function main() {
+  requireCallerOrg("cloudflare-deploy-broker");
   const deploymentId = requiredInput("deployment-id", /^[a-z][a-z0-9-]{0,62}$/);
   const operationId = requiredInput("operation-id", UUID);
   const action = requiredInput("action", /^(?:promote|rollback)$/);

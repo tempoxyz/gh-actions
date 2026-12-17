@@ -9,6 +9,7 @@ const {
   retryRateLimited,
 } = require("./http.cjs");
 const { disabledWarning, isServiceDisabled, requireServiceEnabled } = require("./status.cjs");
+const { requireCallerOrg } = require("../caller-org.cjs");
 
 function required(name, env = process.env) {
   const value = env[name] || "";
@@ -192,6 +193,7 @@ async function exchangeToken(
 }
 
 async function main({ env = process.env, exchange = exchangeToken } = {}) {
+  requireCallerOrg("step-security-sts", env);
   let result;
   try {
     result = await exchange(undefined, { env });

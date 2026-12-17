@@ -16,6 +16,7 @@ const { prepareConfiguration } = require("../aegis/token-provider.cjs");
 const { runnerOIDCEnvironment } = require("../aegis/github-oidc.cjs");
 const { identity, retire } = require("../aegis-report/linux-lifecycle.cjs");
 const { createOidcClient } = require("./oidc.cjs");
+const { callerOrgAllowed, callerOrgMessage } = require("../caller-org.cjs");
 const { startHardenRunner } = require("./harden.cjs");
 const { exportNodeTrust } = require("./node-trust.cjs");
 
@@ -128,6 +129,19 @@ async function setupAegis({ env, platform, deps }) {
   if (enforcementDisabled(env)) {
     console.log("Runner security enforcement is disabled for this job; Aegis will not be installed.");
     return;
+  }
+  // Socket STS and Aegis refuse workflows from organizations outside their
+  // allowlists, such as forks in other accounts. Skip without asking them.
+  for (const service of ["socket-sts", "aegis"]) {
+    if (!callerOrgAllowed(service, env)) {
+      warning(
+        `${callerOrgMessage(service, env)} No package firewall will be installed; ` +
+          "downloads will not be inspected or blocked.",
+        TITLE,
+        env,
+      );
+      return;
+    }
   }
   if (!oidcAvailable(env)) {
     if (forkPullRequest(env)) {
