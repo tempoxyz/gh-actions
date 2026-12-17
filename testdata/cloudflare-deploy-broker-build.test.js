@@ -754,7 +754,7 @@ test("check-only summarizes the digests it computed", () => {
 
 // Runs the Worker configuration step against a stand-in for Wrangler's
 // unstable_readConfig that returns the configuration as written.
-function stageConfiguration(overrides = {}) {
+function stageConfiguration(overrides = {}, dispatchNamespace = "") {
   const dir = tempDir();
   const wrangler = path.join(dir, "node_modules/wrangler");
   fs.mkdirSync(wrangler, { recursive: true });
@@ -782,7 +782,7 @@ function stageConfiguration(overrides = {}) {
       D1_MIGRATIONS_DIRECTORY: "",
       WRANGLER_CONFIG: "wrangler.json",
       WRANGLER_ENVIRONMENT: "",
-      DISPATCH_NAMESPACE: "",
+      DISPATCH_NAMESPACE: dispatchNamespace,
       CONTAINER_IMAGE_REFERENCE: "",
       RUNNER_TEMP: runner,
       GITHUB_OUTPUT: outputPath,
@@ -869,4 +869,52 @@ test("rejects invalid artifacts namespaces, remote mode, unknown options, and du
   });
   assert.notEqual(tooMany.status, 0);
   assert.match(tooMany.stderr, /at most ten bindings of each type are supported/);
+});
+
+test("attests OIDC token bindings with their exact audiences and algorithms in binding order", () => {
+  const first = { binding: "FIRST_TOKEN", audience: "https://api.example.com", alg: "RS256" };
+  const second = { binding: "SECOND_TOKEN", audience: "another.example.com", alg: "RS256" };
+  const result = stageConfiguration({
+    oidc_tokens: [second, first],
+    artifacts: [{ binding: "ARTIFACTS", namespace: "example" }],
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const bindings = result.manifest.workerConfiguration.bindings;
+  assert.deepEqual(bindings.oidcTokens, [first, second]);
+  const keys = Object.keys(bindings);
+  assert.equal(keys[keys.indexOf("oidcTokens") + 1], "artifacts");
+  assert.equal(result.text, `${JSON.stringify(result.manifest)}\n`);
+});
+
+test("omits absent or empty OIDC tokens without changing the manifest digest", () => {
+  const unset = stageConfiguration();
+  const empty = stageConfiguration({ oidc_tokens: [] });
+  assert.equal(unset.status, 0, unset.stderr);
+  assert.equal(empty.status, 0, empty.stderr);
+  assert.equal("oidcTokens" in unset.manifest.workerConfiguration.bindings, false);
+  assert.equal(empty.text, unset.text);
+  assert.equal(empty.output, unset.output);
+});
+
+test("rejects malformed OIDC tokens, duplicate names, preview URLs and dispatch scripts", () => {
+  const token = { binding: "API_TOKEN", audience: "api.example.com", alg: "RS256" };
+  for (const invalid of [
+    { alg: undefined }, { alg: "ES256" }, { audience: "" }, { audience: "two words" },
+    { audience: "a".repeat(2049) }, { remote: true },
+  ]) {
+    const result = stageConfiguration({ oidc_tokens: [{ ...token, ...invalid }] });
+    assert.notEqual(result.status, 0, JSON.stringify(invalid));
+    assert.match(result.stderr, /OIDC tokens require|binding uses unsupported options/);
+  }
+  const config = { oidc_tokens: [token] };
+  const duplicate = stageConfiguration({ ...config, vars: { API_TOKEN: "example" } });
+  assert.notEqual(duplicate.status, 0);
+  assert.match(duplicate.stderr, /binding names must be unique/);
+  for (const result of [
+    stageConfiguration({ ...config, preview_urls: true }),
+    stageConfiguration(config, "example"),
+  ]) {
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /OIDC tokens require a service Worker without preview URLs/);
+  }
 });
