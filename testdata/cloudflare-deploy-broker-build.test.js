@@ -751,3 +751,122 @@ test("check-only summarizes the digests it computed", () => {
     `| <code>static-assets.json</code> | <code>sha256:${digest("c")}</code> |`,
   ]);
 });
+
+// Runs the Worker configuration step against a stand-in for Wrangler's
+// unstable_readConfig that returns the configuration as written.
+function stageConfiguration(overrides = {}) {
+  const dir = tempDir();
+  const wrangler = path.join(dir, "node_modules/wrangler");
+  fs.mkdirSync(wrangler, { recursive: true });
+  fs.writeFileSync(path.join(wrangler, "package.json"), JSON.stringify({ name: "wrangler", type: "module", exports: "./index.js" }));
+  fs.writeFileSync(path.join(wrangler, "index.js"),
+    'import { readFileSync } from "node:fs";\nexport const unstable_readConfig = ({ config }) => JSON.parse(readFileSync(config, "utf8"));\n');
+  const config = {
+    name: "example-worker",
+    account_id: "0".repeat(32),
+    workers_dev: false,
+    preview_urls: false,
+    compatibility_date: "2026-01-01",
+    ...overrides,
+  };
+  fs.writeFileSync(path.join(dir, "wrangler.json"), JSON.stringify(config));
+  const runner = path.join(dir, "runner");
+  fs.mkdirSync(path.join(runner, "cloudflare-worker-artifact"), { recursive: true });
+  const outputPath = path.join(dir, "output");
+  const result = spawnSync("bash", ["-c", script(CONFIGURATION_STEP)], {
+    cwd: dir,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      WORKING_DIRECTORY: ".",
+      D1_MIGRATIONS_DIRECTORY: "",
+      WRANGLER_CONFIG: "wrangler.json",
+      WRANGLER_ENVIRONMENT: "",
+      DISPATCH_NAMESPACE: "",
+      CONTAINER_IMAGE_REFERENCE: "",
+      RUNNER_TEMP: runner,
+      GITHUB_OUTPUT: outputPath,
+    },
+  });
+  const manifestPath = path.join(runner, "cloudflare-worker-artifact/worker-configuration.json");
+  const text = result.status === 0 ? fs.readFileSync(manifestPath, "utf8") : "";
+  const output = fs.existsSync(outputPath) ? fs.readFileSync(outputPath, "utf8") : "";
+  fs.rmSync(dir, { recursive: true, force: true });
+  return { ...result, text, output, manifest: text ? JSON.parse(text) : undefined };
+}
+
+test("attests artifacts bindings sorted by binding name", () => {
+  const maxNamespace = "a" + "b".repeat(62);
+  const result = stageConfiguration({
+    vpc_services: [{ binding: "INTERNAL_API", service_id: "01960000-0000-7000-8000-000000000001" }],
+    artifacts: [
+      { binding: "SECOND_ARTIFACTS", namespace: maxNamespace },
+      { binding: "FIRST_ARTIFACTS", namespace: "slate.apps_01-prd" },
+      { binding: "MIN_ARTIFACTS", namespace: "ab" },
+    ],
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.manifest.workerConfiguration.bindings.artifacts, [
+    { binding: "FIRST_ARTIFACTS", namespace: "slate.apps_01-prd" },
+    { binding: "MIN_ARTIFACTS", namespace: "ab" },
+    { binding: "SECOND_ARTIFACTS", namespace: maxNamespace },
+  ]);
+  const keys = Object.keys(result.manifest.workerConfiguration.bindings);
+  assert.equal(keys[keys.indexOf("vpcServices") + 1], "artifacts");
+  assert.equal(keys[keys.indexOf("artifacts") + 1], "browser");
+  assert.equal(result.text, `${JSON.stringify(result.manifest)}\n`);
+});
+
+test("omits artifacts from the attested manifest when undeclared or empty", () => {
+  const unset = stageConfiguration();
+  assert.equal(unset.status, 0, unset.stderr);
+  assert.equal("artifacts" in unset.manifest.workerConfiguration.bindings, false);
+
+  const empty = stageConfiguration({ artifacts: [] });
+  assert.equal(empty.status, 0, empty.stderr);
+  assert.equal("artifacts" in empty.manifest.workerConfiguration.bindings, false);
+  assert.equal(empty.text, unset.text);
+  assert.equal(empty.output, unset.output);
+});
+
+test("rejects invalid artifacts namespaces, remote mode, unknown options, and duplicates", () => {
+  for (const namespace of ["", "a", "a".repeat(64), "-leading", ".leading", "_leading", "has/slash", "has space", 123, undefined]) {
+    const result = stageConfiguration({ artifacts: [{ binding: "ARTIFACTS", namespace }] });
+    assert.notEqual(result.status, 0, String(namespace));
+    assert.match(result.stderr, /Artifacts requires an explicit namespace/);
+  }
+  for (const entry of [
+    { binding: "ARTIFACTS", namespace: "slate-apps", remote: true },
+    { binding: "ARTIFACTS", namespace: "slate-apps", remote: false },
+    { binding: "ARTIFACTS", namespace: "slate-apps", extra: "unsupported" },
+  ]) {
+    const result = stageConfiguration({ artifacts: [entry] });
+    assert.notEqual(result.status, 0, JSON.stringify(entry));
+    assert.match(result.stderr, /binding uses unsupported options; accepts only binding, namespace/);
+  }
+  const badBinding = stageConfiguration({ artifacts: [{ binding: "artifacts", namespace: "slate-apps" }] });
+  assert.notEqual(badBinding.status, 0);
+  assert.match(badBinding.stderr, /invalid binding name/);
+
+  const duplicateSelf = stageConfiguration({
+    artifacts: [
+      { binding: "ARTIFACTS", namespace: "ns-one" },
+      { binding: "ARTIFACTS", namespace: "ns-two" },
+    ],
+  });
+  assert.notEqual(duplicateSelf.status, 0);
+  assert.match(duplicateSelf.stderr, /Worker binding names must be unique across binding types/);
+
+  const duplicateCross = stageConfiguration({
+    vars: { ARTIFACTS: "value" },
+    artifacts: [{ binding: "ARTIFACTS", namespace: "ns-one" }],
+  });
+  assert.notEqual(duplicateCross.status, 0);
+  assert.match(duplicateCross.stderr, /Worker binding names must be unique across binding types/);
+
+  const tooMany = stageConfiguration({
+    artifacts: Array.from({ length: 11 }, (_, i) => ({ binding: `ARTIFACTS_${i}`, namespace: `ns-${i}` })),
+  });
+  assert.notEqual(tooMany.status, 0);
+  assert.match(tooMany.stderr, /at most ten bindings of each type are supported/);
+});
