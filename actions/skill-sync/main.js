@@ -1,6 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
-const { requireCallerOrg } = require("../caller-org.cjs");
+const { callerOrgAllowed } = require("../caller-org.cjs");
 const { GitHubSource, stsMinter } = require("./github.js");
 const {
   isRelativePath,
@@ -200,6 +200,15 @@ function check({ root, config, lock, catalog, index, baseUrl }) {
   if (problems.length) throw new Error(problems.join("\n"));
 }
 
+// Private sources are read with tokens minted by github-sts, which accepts
+// only the organizations in ../caller-org.cjs. Elsewhere, such as in a fork
+// in another account, sync without a minter: public sources still sync with
+// the job token, and only a private source fails.
+function sourceMinter({ policy, host, env = process.env }) {
+  if (!callerOrgAllowed("github-sts", env)) return null;
+  return stsMinter({ policy, host, env });
+}
+
 async function main() {
   const options = {
     root: path.resolve(input("working-directory", ".")),
@@ -219,8 +228,7 @@ async function main() {
   }
   if (mode !== "sync") throw new Error(`mode must be sync or check, got "${mode}"`);
 
-  requireCallerOrg("github-sts");
-  const minter = stsMinter({ policy: input("sts-policy", "skill-sync-read"), host: input("sts-host", "gh-sts.tempoxyz.net") });
+  const minter = sourceMinter({ policy: input("sts-policy", "skill-sync-read"), host: input("sts-host", "gh-sts.tempoxyz.net") });
   const source = new GitHubSource({ token: input("token") || process.env.GH_TOKEN || process.env.GITHUB_TOKEN, minter });
   try {
     const { changed, summary } = await sync({ ...options, source });
@@ -240,4 +248,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { catalogEntries, check, main, readTree, sync };
+module.exports = { catalogEntries, check, main, readTree, sourceMinter, sync };

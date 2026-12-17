@@ -56,9 +56,15 @@ limit. The `expires-at` output reports that effective deadline.
 The action delegates caller authorization to the STS, which verifies the signed
 GitHub OIDC token, checks its immutable numeric repository owner ID against the
 server's allowlist, and enforces the target repository's trust policy. Rejected
-exchanges fail the action. There is no action-side organization list to update
-when onboarding an organization; callers already using this version need no
-action repin for subsequent server-side authorization changes.
+exchanges fail the action.
+
+Before requesting a token, the action also checks `GITHUB_REPOSITORY_OWNER_ID`
+against a copy of that allowlist in [`../caller-org.cjs`](../caller-org.cjs) and
+fails without contacting the STS when the owner is not on it. Onboarding an
+organization therefore takes two changes: add it to the server's
+`ALLOWED_ORG_IDS`, then add it to `caller-org.cjs` and have the organization pin
+a release that includes it. Removing an organization takes effect at the server
+immediately, with no repin.
 
 The minted installation token is revoked through STS when the job finishes,
 so its provider credential and STS ownership-ledger row are cleared together,

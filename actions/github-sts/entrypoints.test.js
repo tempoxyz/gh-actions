@@ -173,7 +173,7 @@ for (const owner of ["paradigmxyz", "newly-onboarded-org", ""]) {
 }
 
 for (const status of [200, 403, 429]) {
-  test(`main delegates a new organization's authorization to STS (HTTP ${status})`, async (t) => {
+  test(`main without an owner ID delegates the organization check to STS (HTTP ${status})`, async (t) => {
     const env = {
       GITHUB_REPOSITORY_OWNER: "newly-onboarded-org",
       GITHUB_REPOSITORY: "newly-onboarded-org/example",
@@ -468,4 +468,28 @@ test("Enterprise Server cleanup falls back to the runner's GitHub instance", asy
     "https://git.example.test/api/v3/installation/token",
     "https://sts.example.test/sts/exchange",
   ]);
+});
+
+test("main refuses an owner outside the copied allowlist before any request", async (t) => {
+  const env = {
+    GITHUB_SERVER_URL: "https://github.com",
+    GITHUB_REPOSITORY_OWNER: "someone-else",
+    GITHUB_REPOSITORY_OWNER_ID: "123456789",
+    INPUT_POLICY: "download-releases",
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: "test-request-token",
+    ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token",
+  };
+  const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const requests = t.mock.method(https, "request", () => {
+    throw new Error("unexpected request");
+  });
+  await assert.rejects(main(), /github-sts does not accept workflows from someone-else \(owner ID 123456789\), so no token was requested/);
+  assert.equal(requests.mock.callCount(), 0);
 });
