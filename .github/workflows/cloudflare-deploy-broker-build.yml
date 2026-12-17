@@ -1351,7 +1351,6 @@ jobs:
           for (const [name, value] of Object.entries({
             "mTLS bindings": config.mtls_certificates,
             "Secrets Store bindings": config.secrets_store_secrets,
-            "artifact bindings": config.artifacts,
             "connect bindings": config.connect,
             "tail consumers": config.tail_consumers,
             "unsafe configuration": config.unsafe,
@@ -1481,6 +1480,13 @@ jobs:
             invariant(typeof value.service_id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value.service_id), "VPC Service requires an explicit lowercase service_id UUID");
             invariant(value.remote === undefined || value.remote === true, "VPC Service remote may only be true");
             return { binding: value.binding, serviceId: value.service_id };
+          });
+          // An Artifacts binding grants access to one Cloudflare Artifacts
+          // namespace. Remote mode and unknown options fail closed.
+          const artifactNamespace = /^[A-Za-z0-9][A-Za-z0-9._-]{1,62}$/;
+          const artifacts = mapBindings(config.artifacts ?? [], ["binding", "namespace"], (value) => {
+            invariant(typeof value.namespace === "string" && artifactNamespace.test(value.namespace), "Artifacts requires an explicit namespace");
+            return { binding: value.binding, namespace: value.namespace };
           });
 
           // Response caching grants no access. Only enabled is supported, as
@@ -1925,6 +1931,7 @@ jobs:
                 ...(workflows.length === 0 ? {} : { workflows }),
                 ...(images.length === 0 ? {} : { images }),
                 ...(vpcServices.length === 0 ? {} : { vpcServices }),
+                ...(artifacts.length === 0 ? {} : { artifacts }),
                 browser,
                 containers,
                 workerLoaders,
@@ -1938,7 +1945,7 @@ jobs:
             ...Object.keys(json),
             ...(config.version_metadata === undefined ? [] : [config.version_metadata.binding]),
             ...(config.assets === undefined ? [] : [config.assets.binding]),
-            ...[kv, d1, r2, pipelines, queues, services, dispatchNamespaces, durableObjects, sendEmail, workflows, browser, hyperdrive, vectorize, aiSearch, ai, workerLoaders, analyticsEngine, analyticsSql, images, vpcServices, rateLimits].flatMap((values) => values.map((binding) => binding.binding)),
+            ...[kv, d1, r2, pipelines, queues, services, dispatchNamespaces, durableObjects, sendEmail, workflows, browser, hyperdrive, vectorize, aiSearch, ai, workerLoaders, analyticsEngine, analyticsSql, images, vpcServices, artifacts, rateLimits].flatMap((values) => values.map((binding) => binding.binding)),
           ];
           invariant(new Set(names).size === names.length, "Worker binding names must be unique across binding types");
           const serialized = `${JSON.stringify(manifest)}\n`;
