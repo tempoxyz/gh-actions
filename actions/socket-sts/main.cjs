@@ -10,6 +10,7 @@ const {
   requiresFreshAssertion,
 } = require("./http.cjs");
 const { disabledWarning, isServiceDisabled, requireServiceEnabled } = require("./status.cjs");
+const { requireCallerOrg } = require("../caller-org.cjs");
 
 const ASSERTION_ATTEMPTS = 2;
 
@@ -161,6 +162,7 @@ function publishToken(token, expiresAt) {
 }
 
 async function main({ exchange: exchangeToken = exchange } = {}) {
+  requireCallerOrg("socket-sts");
   const uploadAegisReport = process.env["INPUT_UPLOAD-AEGIS-REPORT"] || "true";
   if (uploadAegisReport !== "true" && uploadAegisReport !== "false") {
     throw new Error("upload-aegis-report must be either true or false");

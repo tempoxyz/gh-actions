@@ -6,6 +6,7 @@ const {
 } = require("../step-security-sts/main.cjs");
 const { endpoint } = require("../step-security-sts/http.cjs");
 const { disabledMessage, isServiceDisabled } = require("../step-security-sts/status.cjs");
+const { callerOrgAllowed, callerOrgMessage } = require("../caller-org.cjs");
 const { isGitHubEnterpriseServer } = require("../github-server.cjs");
 const { warning } = require("./annotations.cjs");
 const { registrationInputs, runHardenRunner } = require("./run.cjs");
@@ -99,6 +100,22 @@ async function main({
       env,
     );
     append(required("GITHUB_STATE", env), UNSUPPORTED_PLATFORM_STATE, "true");
+    return;
+  }
+
+  // Step Security STS refuses workflows from organizations outside its
+  // policies, such as forks in other accounts. Use the inline policy without
+  // asking it.
+  if (!callerOrgAllowed("step-security-sts", env)) {
+    warning(
+      callerOrgMessage("step-security-sts", env) +
+        " Harden Runner is running with the workflow's inline egress policy " +
+        "instead of the StepSecurity policy store.",
+      undefined,
+      env,
+    );
+    append(required("GITHUB_STATE", env), INLINE_POLICY_STATE, "true");
+    startHardenRunner(run, null, env);
     return;
   }
 

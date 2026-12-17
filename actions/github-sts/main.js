@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const https = require("node:https");
+const { requireCallerOrg } = require("../caller-org.cjs");
 const { isGitHubEnterpriseServer } = require("../github-server.cjs");
 const { host } = require("./host.js");
 const { isTransientStatus, retry, retryAfterMs } = require("./retry.js");
@@ -114,6 +115,7 @@ async function exchange({
 }
 
 async function main() {
+  requireCallerOrg("github-sts");
   const stsHost = host(input("host") || "gh-sts.tempoxyz.net");
 
   const oidcRequestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;

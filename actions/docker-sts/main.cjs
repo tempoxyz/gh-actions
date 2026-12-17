@@ -1,4 +1,5 @@
 const { appendFileSync } = require("node:fs");
+const { requireCallerOrg } = require("../caller-org.cjs");
 const { request } = require("../cloudflare-sts/http.cjs");
 const { isTransientStatus, retry, retryAfterMs } = require("../cloudflare-sts/retry.cjs");
 
@@ -98,6 +99,7 @@ async function exchange(
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   { now = Date.now, random = Math.random } = {},
 ) {
+  requireCallerOrg("docker-sts", env);
   const policy = env.INPUT_POLICY || "";
   if (!policyPattern.test(policy)) {
     throw new Error(

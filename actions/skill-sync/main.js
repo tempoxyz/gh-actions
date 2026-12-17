@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
+const { requireCallerOrg } = require("../caller-org.cjs");
 const { GitHubSource, stsMinter } = require("./github.js");
 const {
   isRelativePath,
@@ -218,6 +219,7 @@ async function main() {
   }
   if (mode !== "sync") throw new Error(`mode must be sync or check, got "${mode}"`);
 
+  requireCallerOrg("github-sts");
   const minter = stsMinter({ policy: input("sts-policy", "skill-sync-read"), host: input("sts-host", "gh-sts.tempoxyz.net") });
   const source = new GitHubSource({ token: input("token") || process.env.GH_TOKEN || process.env.GITHUB_TOKEN, minter });
   try {

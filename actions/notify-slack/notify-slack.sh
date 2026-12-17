@@ -21,6 +21,14 @@ fail() {
 
 # --- Inputs --------------------------------------------------------------
 
+# slack-notifier accepts only tempoxyz workflows on GitHub.com (GITHUB_OWNER_IDS
+# in tempoxyz/slack-notifier; mirrored in ../caller-org.cjs). Stop before
+# requesting a token anywhere else, such as a fork in another account.
+if [[ "${GITHUB_REPOSITORY_OWNER_ID:-}" =~ ^[1-9][0-9]*$ ]] &&
+  [[ "${GITHUB_SERVER_URL:-https://github.com}" != "https://github.com" || "$GITHUB_REPOSITORY_OWNER_ID" != 211589300 ]]; then
+  fail "slack-notifier does not accept workflows from ${GITHUB_REPOSITORY_OWNER:-an unknown owner} (owner ID ${GITHUB_REPOSITORY_OWNER_ID}), so no token was requested"
+fi
+
 [[ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" && -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]] ||
   fail "the job needs \`permissions: id-token: write\`"
 

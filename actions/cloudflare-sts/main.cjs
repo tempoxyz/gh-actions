@@ -1,4 +1,5 @@
 const fs = require("node:fs");
+const { requireCallerOrg } = require("../caller-org.cjs");
 const { request } = require("./http.cjs");
 const { validateHost } = require("./host.cjs");
 const { isTransientStatus, retry } = require("./retry.cjs");
@@ -31,6 +32,7 @@ function parseJson(body) {
 }
 
 async function main() {
+  requireCallerOrg("cloudflare-sts");
   const host = validateHost(input("host") || "cf-sts.tempoxyz.net");
 
   const account = input("account");
