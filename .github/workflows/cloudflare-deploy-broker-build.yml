@@ -1366,7 +1366,7 @@ jobs:
             "artifacts", "assets", "browser", "cache", "compatibility_date", "compatibility_flags", "connect",
             "containers", "d1_databases", "dispatch_namespaces", "durable_objects", "exports",
             "hyperdrive", "images", "keep_vars", "kv_namespaces", "limits", "logpush", "main", "migrations",
-            "mtls_certificates", "name", "observability", "pipelines", "placement", "preview_urls", "queues",
+            "mtls_certificates", "name", "observability", "oidc_tokens", "pipelines", "placement", "preview_urls", "queues",
             "r2_buckets", "ratelimits", "route", "routes", "secrets_store_secrets", "send_email",
             "services", "site", "tail_consumers", "triggers", "unsafe", "vars", "vectorize",
             "version_metadata", "vpc_services", "worker_loaders", "workers_dev", "workflows",
@@ -1481,6 +1481,15 @@ jobs:
             invariant(value.remote === undefined || value.remote === true, "VPC Service remote may only be true");
             return { binding: value.binding, serviceId: value.service_id };
           });
+          const oidcTokens = mapBindings(config.oidc_tokens ?? [], ["binding", "audience", "alg"], (value) => {
+            invariant(typeof value.audience === "string" && /^[\x21-\x7e]{1,2048}$/.test(value.audience), "OIDC tokens require a printable audience without whitespace");
+            invariant(value.alg === "RS256", "OIDC tokens require explicit RS256");
+            return { binding: value.binding, audience: value.audience, alg: value.alg };
+          });
+          if (oidcTokens.length > 0) {
+            invariant(process.env.DISPATCH_NAMESPACE === "" && config.preview_urls === false, "OIDC tokens require a service Worker without preview URLs");
+          }
+
           // An Artifacts binding grants access to one Cloudflare Artifacts
           // namespace. Remote mode and unknown options fail closed.
           const artifactNamespace = /^[A-Za-z0-9][A-Za-z0-9._-]{1,62}$/;
@@ -1931,6 +1940,7 @@ jobs:
                 ...(workflows.length === 0 ? {} : { workflows }),
                 ...(images.length === 0 ? {} : { images }),
                 ...(vpcServices.length === 0 ? {} : { vpcServices }),
+                ...(oidcTokens.length === 0 ? {} : { oidcTokens }),
                 ...(artifacts.length === 0 ? {} : { artifacts }),
                 browser,
                 containers,
@@ -1945,7 +1955,7 @@ jobs:
             ...Object.keys(json),
             ...(config.version_metadata === undefined ? [] : [config.version_metadata.binding]),
             ...(config.assets === undefined ? [] : [config.assets.binding]),
-            ...[kv, d1, r2, pipelines, queues, services, dispatchNamespaces, durableObjects, sendEmail, workflows, browser, hyperdrive, vectorize, aiSearch, ai, workerLoaders, analyticsEngine, analyticsSql, images, vpcServices, artifacts, rateLimits].flatMap((values) => values.map((binding) => binding.binding)),
+            ...[kv, d1, r2, pipelines, queues, services, dispatchNamespaces, durableObjects, sendEmail, workflows, browser, hyperdrive, vectorize, aiSearch, ai, workerLoaders, analyticsEngine, analyticsSql, images, vpcServices, oidcTokens, artifacts, rateLimits].flatMap((values) => values.map((binding) => binding.binding)),
           ];
           invariant(new Set(names).size === names.length, "Worker binding names must be unique across binding types");
           const serialized = `${JSON.stringify(manifest)}\n`;
