@@ -537,20 +537,20 @@ jobs:
       # fetches only part of the store, so it would save that part under the key a
       # full install restores; it runs without the cache instead.
       - if: ${{ steps.validate.outputs.package-manager == 'pnpm' && inputs.install-filter == '' }}
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.24.0
           cache: pnpm
           cache-dependency-path: ${{ inputs.install-directory || inputs.working-directory }}/pnpm-lock.yaml
 
       - if: ${{ steps.validate.outputs.package-manager == 'pnpm' && inputs.install-filter != '' }}
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.24.0
           package-manager-cache: false
 
       - if: ${{ steps.validate.outputs.package-manager != 'pnpm' }}
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.24.0
           package-manager-cache: false
