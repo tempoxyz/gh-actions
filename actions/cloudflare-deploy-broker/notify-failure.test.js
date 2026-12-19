@@ -8,6 +8,7 @@ const test = require("node:test");
 const actions = [
   "cloudflare-deploy-broker",
   "cloudflare-deploy-broker-promote",
+  "cloudflare-deploy-broker-delete-app",
   "cloudflare-deploy-broker-delete-preview",
 ];
 
