@@ -35,7 +35,7 @@ repository (see [GitHub Enterprise Server](../../README.md#github-enterprise-ser
 
 ## Slack failure notifications
 
-The deploy, promote, and delete-preview actions DM the workflow triggerer
+The deploy, promote, delete-app, and delete-preview actions DM the workflow triggerer
 on failure by default, including the person who initiated a rerun. The
 message is sent as **Cloudflare Deployer** and links to the failed GitHub
 Actions run attempt.

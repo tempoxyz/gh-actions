@@ -1,0 +1,48 @@
+name: "Cloudflare Deploy Broker: delete app"
+description: "Delete a policy-free app's Worker through the OIDC-authenticated broker"
+
+inputs:
+  deployment-id:
+    description: "Logical deployment ID of the policy-free app"
+    required: true
+  account-id:
+    description: "Cloudflare account ID of the app's Worker"
+    required: true
+  worker-name:
+    description: "Name of the app's Worker"
+    required: true
+  worker-tag:
+    description: "Restrict deletion to the immutable Worker tag returned by deployment"
+    required: false
+    default: ""
+  delete-owned-kv:
+    description: "Permanently delete owned KV namespaces after Worker deletion; requires worker-tag"
+    required: false
+    default: "false"
+  delete-owned-d1:
+    description: "Permanently delete owned D1 databases after Worker deletion; requires worker-tag"
+    required: false
+    default: "false"
+  host:
+    description: "Broker hostname without a scheme, port, or path"
+    required: false
+    default: "cf.tempoxyz.net"
+  notify-slack-on-failure:
+    description: "Send a Slack DM to the person who triggered the workflow if this operation fails"
+    required: false
+    default: "true"
+outputs:
+  operation-id:
+    description: "Broker operation UUID"
+  worker-name:
+    description: "Worker name"
+  deleted:
+    description: "true if the Worker was deleted, false if it was already absent"
+  deleted-kv-namespace-ids:
+    description: "JSON map of binding names to deleted KV namespace IDs"
+  deleted-d1-database-ids:
+    description: "JSON map of binding names to deleted D1 database IDs"
+
+runs:
+  using: node24
+  main: main.cjs
