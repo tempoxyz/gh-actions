@@ -287,11 +287,6 @@ const mintTimeout = {
 for (const { name, response, fresh } of [
   { name: "provider rate limit", response: providerRateLimit, fresh: true },
   { name: "pending exchange", response: pendingExchange, fresh: false },
-  {
-    name: "workflow issuance limit",
-    response: { ...pendingExchange, body: '{"message":"credential issuance limit reached for this workflow run"}' },
-    fresh: false,
-  },
   { name: "unknown 429", response: { ...pendingExchange, body: '{}' }, fresh: false },
   { name: "non-JSON 429", response: { ...pendingExchange, body: 'rate limited' }, fresh: false },
 ]) {
@@ -828,3 +823,50 @@ for (const response of [
     assert.deepEqual(assertions, Array(4).fill("assertion-1"));
   });
 }
+
+test("does not retry permanent workflow issuance limit 429 responses", async () => {
+  const sleeps = [];
+  let attempts = 0;
+  const response = await exchangeWithRetry(
+    async () => "assertion-1",
+    async () => {
+      attempts += 1;
+      return {
+        status: 429,
+        headers: {},
+        body: '{"message":"credential issuance limit reached for this workflow run"}',
+      };
+    },
+    { now: () => 0, sleep: async (delay) => sleeps.push(delay) },
+  );
+
+  assert.equal(attempts, 1);
+  assert.equal(response.status, 429);
+  assert.deepEqual(sleeps, []);
+});
+
+test("stops retrying 429s without Retry-After before sleeping past the retry budget", async () => {
+  let now = 0;
+  const sleeps = [];
+  await assert.rejects(
+    exchangeWithRetry(
+      async () => "assertion-1",
+      async () => ({
+        status: 429,
+        headers: {},
+        body: '{"message":"Socket API rate limit exceeded"}',
+      }),
+      {
+        now: () => now,
+        random: () => 0,
+        sleep: async (delay) => {
+          sleeps.push(delay);
+          now += delay;
+        },
+      },
+    ),
+    { message: "Rate limit retries exhausted the retry budget" },
+  );
+  assert.ok(now < 90_000, `expected stop before budget deadline, got ${now}ms`);
+  assert.ok(sleeps.length > 0);
+});
