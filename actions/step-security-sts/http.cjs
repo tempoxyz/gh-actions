@@ -11,6 +11,18 @@ const RETRY_BUDGET_MS = 90_000;
 // together retries spread out instead of hitting the STS in lockstep.
 const JITTER_RATIO = 0.25;
 
+function isWorkflowIssuanceLimit(response) {
+  if (response.status !== 429) return false;
+  try {
+    return (
+      JSON.parse(response.body).message ===
+      "credential issuance limit reached for this workflow run"
+    );
+  } catch {
+    return false;
+  }
+}
+
 function isTransientStatus(status) {
   return status === 408 || status === 425 || status === 429 || (status >= 500 && status < 600);
 }
@@ -155,7 +167,7 @@ async function retryRateLimited(operation, options = {}) {
 
   for (;;) {
     const response = await operation();
-    if (response.status !== 429) return response;
+    if (response.status !== 429 || isWorkflowIssuanceLimit(response)) return response;
 
     const requestedDelay = rateLimitDelay(response, now());
     const remaining = deadline - now();
@@ -167,11 +179,11 @@ async function retryRateLimited(operation, options = {}) {
         `Rate limit retry delay (${Math.ceil(requestedDelay / 1000)}s) exceeds the remaining retry budget (${Math.ceil(remaining / 1000)}s)`,
       );
     }
-    const delay = Math.max(
-      100,
-      requestedDelay ??
-        Math.min(jittered(1000 * 2 ** Math.min(attempt, 5), random), 30_000, remaining),
-    );
+    const backoff = Math.min(jittered(1000 * 2 ** Math.min(attempt, 5), random), 30_000);
+    if (requestedDelay === null && backoff >= remaining) {
+      throw new Error("Rate limit retries exhausted the retry budget");
+    }
+    const delay = Math.max(100, requestedDelay ?? backoff);
 
     console.log(`STS exchange rate limited; retrying in ${Math.ceil(delay / 1000)}s`);
     await sleep(delay);

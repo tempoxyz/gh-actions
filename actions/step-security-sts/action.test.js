@@ -676,3 +676,42 @@ test("exchangeToken uses an injected OIDC provider for the STS audience instead 
     /GitHub OIDC response is invalid/,
   );
 });
+
+test("does not retry permanent workflow issuance limit 429 responses", async () => {
+  const sleeps = [];
+  let attempts = 0;
+  const response = await retryRateLimited(
+    async () => {
+      attempts += 1;
+      return {
+        status: 429,
+        headers: {},
+        body: '{"message":"credential issuance limit reached for this workflow run"}',
+      };
+    },
+    { now: () => 0, sleep: async (delay) => sleeps.push(delay) },
+  );
+
+  assert.equal(attempts, 1);
+  assert.equal(response.status, 429);
+  assert.deepEqual(sleeps, []);
+});
+
+test("stops retrying 429s without Retry-After before sleeping past the retry budget", async () => {
+  let now = 0;
+  await assert.rejects(
+    retryRateLimited(
+      async () => ({ status: 429, headers: {}, body: "{}" }),
+      {
+        now: () => now,
+        random: () => 0,
+        maxDelay: 2_500,
+        sleep: async (delay) => {
+          now += delay;
+        },
+      },
+    ),
+    { message: "Rate limit retries exhausted the retry budget" },
+  );
+  assert.equal(now, 1_000);
+});

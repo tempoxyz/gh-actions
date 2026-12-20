@@ -85,6 +85,18 @@ function isProviderRateLimited(response) {
   }
 }
 
+function isWorkflowIssuanceLimit(response) {
+  if (response.status !== 429) return false;
+  try {
+    return (
+      JSON.parse(response.body).message ===
+      "credential issuance limit reached for this workflow run"
+    );
+  } catch {
+    return false;
+  }
+}
+
 function header(response, name) {
   const value = response.headers?.[name];
   return Array.isArray(value) ? value[0] : value;
@@ -147,7 +159,7 @@ async function retryRateLimited(operation, options = {}) {
 
   for (;;) {
     const response = await operation();
-    if (response.status !== 429) return response;
+    if (response.status !== 429 || isWorkflowIssuanceLimit(response)) return response;
 
     let pendingExchange = false;
     try {
@@ -164,11 +176,11 @@ async function retryRateLimited(operation, options = {}) {
         `${retryReason} retry delay (${Math.ceil(requestedDelay / 1000)}s) exceeds the remaining retry budget (${Math.ceil(remaining / 1000)}s)`,
       );
     }
-    const delay = Math.max(
-      100,
-      requestedDelay ??
-        Math.min(jittered(1000 * 2 ** Math.min(attempt, 5), random), 30_000, remaining),
-    );
+    const backoff = Math.min(jittered(1000 * 2 ** Math.min(attempt, 5), random), 30_000);
+    if (requestedDelay === null && backoff >= remaining) {
+      throw new Error(`${retryReason} retries exhausted the retry budget`);
+    }
+    const delay = Math.max(100, requestedDelay ?? backoff);
 
     console.log(
       pendingExchange
@@ -262,6 +274,7 @@ module.exports = {
   jittered,
   isExchangeInProgress,
   isProviderRateLimited,
+  isWorkflowIssuanceLimit,
   requiresFreshAssertion,
   rateLimitDelay,
   request,
