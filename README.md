@@ -264,6 +264,7 @@ Use GitHub Actions runner 2.338.2 or newer for nested composite references.
 | [`cargo-update-pr`](#cargo-update-pr) | Open a scheduled `cargo update` PR with a cooldown | tempo, reth |
 | [`auto-assign-pr`](#auto-assign-pr) | Auto-assign the author to their PR | tempo |
 | [`cloudflare-deploy-broker-build`](actions/cloudflare-deploy-broker/README.md) | Build and attest a Cloudflare Worker for the deploy broker | Worker repos |
+| [`cloudflare-deploy-broker-build-cf`](actions/cloudflare-deploy-broker/README.md) | Build and attest a cf CLI (`cloudflare.config.ts`) Worker for the deploy broker, without Wrangler | Worker repos |
 
 Reference reusable workflows using `tempoxyz/gh-actions/.github/workflows/<name>.yml@main` (pin to a commit SHA in production — see [Versioning](#versioning)).
 
