@@ -385,6 +385,13 @@ jobs:
       - name: Test Cloudflare Worker build LFS and static asset scripts
         run: node --test testdata/cloudflare-deploy-broker-build.test.js
 
+      - name: Install the cf builder fixture's @cloudflare/config
+        working-directory: testdata/fixtures/cloudflare-cf
+        run: npm ci --ignore-scripts
+
+      - name: Test the cf Cloudflare Worker build
+        run: node --test testdata/cloudflare-deploy-broker-build-cf.test.js
+
       # Both scan entry points use the same zizmor and jactionlint actions.
       - name: Assert reusable/composite references match
         run: |

@@ -1,0 +1,2171 @@
+name: Build and attest Cloudflare Worker with cf
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: "Repository-relative directory containing the Worker package"
+        required: false
+        type: string
+        default: "."
+      install-directory:
+        description: "Repository-relative package and lockfile directory (pnpm-lock.yaml, bun.lock with an exact packageManager bun@x.y.z, or package-lock.json); defaults to working-directory"
+        required: false
+        type: string
+        default: ""
+      submodules:
+        description: "Newline-separated repository-relative paths of submodules to check out, at the commits the repository records. Each must be declared in .gitmodules with a public https://github.com/ URL; nested submodules are not checked out"
+        required: false
+        type: string
+        default: ""
+      private-submodule:
+        description: "Repository-relative path of one private submodule to check out, at the commit the repository records, with a read token from GitHub STS. It must be declared in .gitmodules with an https://github.com/ URL in the caller's organization"
+        required: false
+        type: string
+        default: ""
+      private-submodule-sts-policy:
+        description: "GitHub STS trust policy, .github/sts/<policy>.sts.yaml in the private submodule's repository, that admits this job; required with private-submodule"
+        required: false
+        type: string
+        default: ""
+      lfs:
+        description: "Fetch the checked-out commit's Git LFS objects with the job's read-only github.token, so the build reads file content instead of LFS pointers. Every LFS file that lfs-exclude does not match must be fetched; LFS files in submodules are not"
+        required: false
+        type: boolean
+        default: false
+      lfs-exclude:
+        description: "Newline-separated repository-relative paths or globs, such as public/videos/** or *.mp4, whose LFS objects are not fetched (git lfs pull --exclude); requires lfs. Excluded files stay LFS pointers, and a static asset that is a pointer fails the build, so the build must keep them out of the asset directory"
+        required: false
+        type: string
+        default: ""
+      pre-install-command:
+        description: "Optional command run in install-directory after the package manager is set up and before the dependency install (no provider credentials), such as building a workspace package from a submodule"
+        required: false
+        type: string
+        default: ""
+      install-filter:
+        description: "Optional newline-separated pnpm --filter selectors for the dependency install, such as web..., so a workspace installs only the Worker's packages (pnpm only)"
+        required: false
+        type: string
+        default: ""
+      build-command:
+        description: "Application build command, run in working-directory with no deployment credentials, that writes the cf Build Output from cloudflare.config.ts, for example with vite build"
+        required: true
+        type: string
+      build-output-directory:
+        description: "The Build Output directory build-command writes, relative to working-directory. The build deploys its default Worker"
+        required: false
+        type: string
+        default: ".cloudflare/output"
+      workers-ai-sts-policy:
+        description: "Optional Cloudflare STS policy granting Workers AI Read for inference in build-command. Requires workers-ai-sts-account"
+        required: false
+        type: string
+        default: ""
+      workers-ai-sts-account:
+        description: "Cloudflare STS account alias for Workers AI inference in build-command"
+        required: false
+        type: string
+        default: ""
+      d1-migrations-directory:
+        description: "Optional directory of D1 .sql migrations, relative to working-directory"
+        required: false
+        type: string
+        default: ""
+      artifact-name:
+        description: "Unique safe name prefix for the uploaded artifact"
+        required: false
+        type: string
+        default: "cloudflare-worker"
+      unattested-artifact-directory:
+        description: "Optional directory, relative to working-directory, uploaded after the attested artifact as <artifact-name>-unattested-<run>-<attempt>. It is never attested, verified or deployed: use it for build by-products, such as source maps, that a later job uploads elsewhere"
+        required: false
+        type: string
+        default: ""
+      build-cache-paths:
+        description: "Newline-separated directories, relative to working-directory, restored before the build and saved after a successful one"
+        required: false
+        type: string
+        default: ""
+      build-cache-key-files:
+        description: "Newline-separated tracked-file globs, relative to working-directory, that invalidate the build cache in addition to package.json and the lockfile"
+        required: false
+        type: string
+        default: ""
+      timeout-minutes:
+        description: "Build job timeout in minutes, from 1 to 120. Raise it for slow builds"
+        required: false
+        type: number
+        default: 15
+      check-only:
+        description: "Build and run every check, then stop without attesting anything or uploading a Worker artifact, for example to check a production configuration on pull requests. module-digest, worker-configuration-digest and the other manifest digests are still set; artifact-id, archive-digest and unattested-artifact-id are empty. The caller still grants the build job's permissions"
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      build-environment:
+        description: "Optional NAME=value lines exported only to build-command, such as a client key the build compiles in. Names are upper case and can't be runner, shell or Node settings. Values end up wherever the build puts them, including the attested artifact"
+        required: false
+    outputs:
+      artifact-id:
+        description: "Immutable GitHub Actions artifact ID"
+        value: ${{ jobs.build.outputs.artifact-id }}
+      archive-digest:
+        description: "SHA-256 digest emitted by actions/upload-artifact"
+        value: ${{ jobs.build.outputs.archive-digest }}
+      module-digest:
+        description: "SHA-256 digest of the attested Worker module"
+        value: ${{ jobs.build.outputs.module-digest }}
+      d1-migrations-digest:
+        description: "SHA-256 digest of the attested D1 migration manifest, or empty when disabled"
+        value: ${{ jobs.build.outputs.d1-migrations-digest }}
+      worker-configuration-digest:
+        description: "SHA-256 digest of the attested canonical Worker configuration"
+        value: ${{ jobs.build.outputs.worker-configuration-digest }}
+      static-assets-digest:
+        description: "SHA-256 digest of the attested static asset manifest, or empty when disabled"
+        value: ${{ jobs.build.outputs.static-assets-digest }}
+      modules-digest:
+        description: "SHA-256 digest of the attested additional-module manifest, or empty when the Worker is a single module"
+        value: ${{ jobs.build.outputs.modules-digest }}
+      unattested-artifact-id:
+        description: "GitHub Actions artifact ID of the unattested-artifact-directory upload, or empty when disabled"
+        value: ${{ jobs.build.outputs.unattested-artifact-id }}
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      actions: write
+      artifact-metadata: write
+      attestations: write
+      contents: read
+      id-token: write
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      archive-digest: ${{ steps.upload.outputs.artifact-digest }}
+      module-digest: ${{ steps.prepare.outputs.module-digest }}
+      d1-migrations-digest: ${{ steps.prepare-migrations.outputs.migration-digest }}
+      worker-configuration-digest: ${{ steps.prepare-configuration.outputs.configuration-digest }}
+      static-assets-digest: ${{ steps.prepare-assets.outputs.assets-digest }}
+      modules-digest: ${{ steps.prepare.outputs.modules-digest }}
+      unattested-artifact-id: ${{ steps.upload-unattested.outputs.artifact-id }}
+    steps:
+      - name: Secure runner
+        uses: $/actions/secure-runner
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      # The checked-out commit records each LFS file's pointer, and git-lfs
+      # checks every object it downloads against the SHA-256 OID in that
+      # pointer, so the provenance's source commit still pins the content. The
+      # objects are read with the job's github.token (contents: read). As with
+      # the private submodule, the token reaches only the git lfs pull process,
+      # through its environment rather than its arguments or a config file, and
+      # only in requests to https://github.com/, where the LFS API is. Without
+      # the LFS filters configured, git lfs pull downloads objects but skips
+      # checking them out, so the filters reach it the same way, with a
+      # throwaway hooks directory for the hooks git-lfs would otherwise install.
+      # Only lfs-exclude decides what is skipped: every other LFS file must end
+      # up fetched, whatever .lfsconfig says.
+      - name: Fetch Git LFS objects
+        if: ${{ inputs.lfs || inputs.lfs-exclude != '' }}
+        shell: bash
+        env:
+          LFS: ${{ inputs.lfs }}
+          LFS_EXCLUDE: ${{ inputs.lfs-exclude }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          safe_glob='^[A-Za-z0-9._*-]+(/[A-Za-z0-9._*-]+)*$'
+          relative_segment='/(\.|\.\.)/'
+          listed_file='^[0-9a-f]+ ([*-]) (.+)$'
+          invalid() {
+            echo "::error::$1" >&2
+            exit 1
+          }
+          [[ "${LFS}" == "true" ]] || invalid "lfs-exclude is set, but lfs is not true"
+          git lfs version > /dev/null 2>&1 ||
+            invalid "lfs is true, but git-lfs is not installed on this runner"
+          test -n "${TOKEN}"
+          # git lfs reads --exclude as one comma-separated list. The charset
+          # keeps out commas, braces and brackets, so each line stays one path
+          # or glob, and none can start with / or step outside the repository.
+          exclude=""
+          while read -r pattern; do
+            [[ -n "${pattern}" ]] || continue
+            if [[ ! "${pattern}" =~ ${safe_glob} ]] || [[ "/${pattern}/" =~ ${relative_segment} ]]; then
+              invalid "lfs-exclude pattern ${pattern} must be a path or glob inside the repository"
+            fi
+            exclude="${exclude:+${exclude},}${pattern}"
+          done <<< "${LFS_EXCLUDE}"
+          auth="$(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)"
+          echo "::add-mask::${auth}"
+          hooks="$(mktemp -d "${RUNNER_TEMP}/git-lfs-hooks.XXXXXX")"
+          # An explicit --include and --exclude, even empty, override any
+          # lfs.fetchinclude and lfs.fetchexclude from .lfsconfig.
+          GIT_CONFIG_COUNT=6 \
+          GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+          GIT_CONFIG_VALUE_0="Authorization: Basic ${auth}" \
+          GIT_CONFIG_KEY_1="filter.lfs.process" \
+          GIT_CONFIG_VALUE_1="git-lfs filter-process" \
+          GIT_CONFIG_KEY_2="filter.lfs.smudge" \
+          GIT_CONFIG_VALUE_2="git-lfs smudge -- %f" \
+          GIT_CONFIG_KEY_3="filter.lfs.clean" \
+          GIT_CONFIG_VALUE_3="git-lfs clean -- %f" \
+          GIT_CONFIG_KEY_4="filter.lfs.required" \
+          GIT_CONFIG_VALUE_4="true" \
+          GIT_CONFIG_KEY_5="core.hooksPath" \
+          GIT_CONFIG_VALUE_5="${hooks}" \
+            git lfs pull --include= --exclude="${exclude}"
+          rm -rf "${hooks}"
+          # ls-files marks a file * when the working tree holds its object and
+          # - when it is still a pointer. A pointer git lfs pull left behind,
+          # for whatever reason, would otherwise reach the build as content.
+          listed="$(git lfs ls-files --include= --exclude="${exclude}")"
+          fetched=0
+          pointers=0
+          while IFS= read -r line; do
+            [[ -n "${line}" ]] || continue
+            [[ "${line}" =~ ${listed_file} ]] || invalid "git lfs ls-files printed an unexpected line: ${line}"
+            if [[ "${BASH_REMATCH[1]}" == "*" ]]; then
+              fetched=$((fetched + 1))
+            else
+              echo "::error::${BASH_REMATCH[2]} was not fetched and is still a Git LFS pointer" >&2
+              pointers=$((pointers + 1))
+            fi
+          done <<< "${listed}"
+          (( pointers == 0 )) || exit 1
+          echo "Fetched ${fetched} Git LFS files"
+
+      # The checked-out commit records each submodule's commit, so the provenance's
+      # source commit still pins the submodule's source. Checkout persisted no
+      # credentials, so the fetch is anonymous, and only HTTPS is allowed, which
+      # keeps it to the public GitHub URLs checked below.
+      - name: Check out submodules
+        if: ${{ inputs.submodules != '' }}
+        shell: bash
+        env:
+          SUBMODULES: ${{ inputs.submodules }}
+        run: |
+          set -euo pipefail
+          safe_path='^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
+          relative_segment='/(\.|\.\.)/'
+          github_url='^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+          invalid() {
+            echo "::error::$1" >&2
+            exit 1
+          }
+          test -f .gitmodules || invalid "submodules is set, but the repository has no .gitmodules"
+          # --null ends each entry with NUL and splits its key from its value with a
+          # newline, so a submodule name may contain spaces.
+          declare -A names=()
+          while IFS= read -r -d '' entry; do
+            key="${entry%%$'\n'*}"
+            name="${key#submodule.}"
+            names["${entry#*$'\n'}"]="${name%.path}"
+          done < <(git config --null --file .gitmodules --get-regexp '^submodule\..+\.path$')
+          paths=()
+          while read -r path; do
+            [[ -n "${path}" ]] || continue
+            if [[ ! "${path}" =~ ${safe_path} ]] || [[ "/${path}/" =~ ${relative_segment} ]]; then
+              invalid "submodule path ${path} must be a path inside the repository"
+            fi
+            [[ -n "${names[${path}]:-}" ]] || invalid "${path} is not a submodule path in .gitmodules"
+            url="$(git config --file .gitmodules --get "submodule.${names[${path}]}.url")" ||
+              invalid "submodule ${path} has no URL in .gitmodules"
+            [[ "${url}" =~ ${github_url} ]] ||
+              invalid "submodule ${path} must use a public https://github.com/ URL, not ${url}"
+            [[ "$(git ls-files --stage -- "${path}" | cut -d ' ' -f 1)" == "160000" ]] ||
+              invalid "${path} is not a submodule in this commit"
+            paths+=("${path}")
+          done <<< "${SUBMODULES}"
+          (( ${#paths[@]} > 0 )) || invalid "submodules lists no paths"
+          git -c protocol.allow=never -c protocol.https.allow=always \
+            submodule update --init --checkout -- "${paths[@]}"
+          git submodule status -- "${paths[@]}"
+
+      # A private submodule is fetched like the public ones, at the recorded commit
+      # and over HTTPS only. Its read token comes from GitHub STS under a policy in
+      # the submodule's own repository, so that repository decides which callers
+      # may read it. The token reaches only the one git process below, never a
+      # config file, and the action revokes it when the job ends. Code this job
+      # runs later can request the same token itself, as it could from any other
+      # job of the caller the policy admits.
+      - name: Resolve the private submodule
+        id: private-submodule
+        if: ${{ inputs.private-submodule != '' || inputs.private-submodule-sts-policy != '' }}
+        shell: bash
+        env:
+          PRIVATE_SUBMODULE: ${{ inputs.private-submodule }}
+          STS_POLICY: ${{ inputs.private-submodule-sts-policy }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          safe_path='^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
+          relative_segment='/(\.|\.\.)/'
+          invalid() {
+            echo "::error::$1" >&2
+            exit 1
+          }
+          [[ -n "${PRIVATE_SUBMODULE}" && -n "${STS_POLICY}" ]] ||
+            invalid "private-submodule and private-submodule-sts-policy must be set together"
+          [[ "${STS_POLICY}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ ]] ||
+            invalid "private-submodule-sts-policy is malformed"
+          path="${PRIVATE_SUBMODULE}"
+          if [[ ! "${path}" =~ ${safe_path} ]] || [[ "/${path}/" =~ ${relative_segment} ]]; then
+            invalid "private-submodule ${path} must be a path inside the repository"
+          fi
+          test -f .gitmodules || invalid "private-submodule is set, but the repository has no .gitmodules"
+          name=""
+          while IFS= read -r -d '' entry; do
+            key="${entry%%$'\n'*}"
+            if [[ "${entry#*$'\n'}" == "${path}" ]]; then
+              name="${key#submodule.}"
+              name="${name%.path}"
+            fi
+          done < <(git config --null --file .gitmodules --get-regexp '^submodule\..+\.path$')
+          [[ -n "${name}" ]] || invalid "${path} is not a submodule path in .gitmodules"
+          url="$(git config --file .gitmodules --get "submodule.${name}.url")" ||
+            invalid "submodule ${path} has no URL in .gitmodules"
+          [[ "${url}" =~ ^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$ ]] ||
+            invalid "private submodule ${path} must use an https://github.com/ URL, not ${url}"
+          owner="${BASH_REMATCH[1]}"
+          repository="${BASH_REMATCH[2]%.git}"
+          [[ "${owner,,}" == "${OWNER,,}" ]] ||
+            invalid "private submodule ${path} must be in ${OWNER}, not ${owner}"
+          [[ -n "${repository}" && "${repository}" != "." && "${repository}" != ".." ]] ||
+            invalid "private submodule ${path} has a malformed repository name"
+          [[ "$(git ls-files --stage -- "${path}" | cut -d ' ' -f 1)" == "160000" ]] ||
+            invalid "${path} is not a submodule in this commit"
+          {
+            echo "scope=${owner}/${repository}"
+            echo "url=${url}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Fetch a read token for the private submodule
+        id: private-submodule-token
+        if: ${{ inputs.private-submodule != '' }}
+        uses: $/actions/github-sts
+        with:
+          scope: ${{ steps.private-submodule.outputs.scope }}
+          policy: ${{ inputs.private-submodule-sts-policy }}
+          ttl: 5m
+
+      - name: Check out the private submodule
+        if: ${{ inputs.private-submodule != '' }}
+        shell: bash
+        env:
+          PRIVATE_SUBMODULE: ${{ inputs.private-submodule }}
+          SUBMODULE_URL: ${{ steps.private-submodule.outputs.url }}
+          TOKEN: ${{ steps.private-submodule-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          test -n "${TOKEN}"
+          auth="$(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)"
+          echo "::add-mask::${auth}"
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0="http.${SUBMODULE_URL}.extraheader" \
+          GIT_CONFIG_VALUE_0="Authorization: Basic ${auth}" \
+            git -c protocol.allow=never -c protocol.https.allow=always \
+              submodule update --init --checkout -- "${PRIVATE_SUBMODULE}"
+          git submodule status -- "${PRIVATE_SUBMODULE}"
+
+      - name: Validate build inputs
+        id: validate
+        shell: bash
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
+          INSTALL_DIRECTORY: ${{ inputs.install-directory || inputs.working-directory }}
+          BUILD_COMMAND: ${{ inputs.build-command }}
+          WORKERS_AI_STS_POLICY: ${{ inputs.workers-ai-sts-policy }}
+          WORKERS_AI_STS_ACCOUNT: ${{ inputs.workers-ai-sts-account }}
+          BUILD_OUTPUT_DIRECTORY: ${{ inputs.build-output-directory }}
+          D1_MIGRATIONS_DIRECTORY: ${{ inputs.d1-migrations-directory }}
+          ARTIFACT_NAME: ${{ inputs.artifact-name }}
+          INSTALL_FILTER: ${{ inputs.install-filter }}
+          UNATTESTED_ARTIFACT_DIRECTORY: ${{ inputs.unattested-artifact-directory }}
+          TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+          # Whether the secret is set, never its value.
+          HAS_BUILD_ENVIRONMENT: ${{ secrets.build-environment != '' }}
+        run: |
+          set -euo pipefail
+          # The cf Build Output comes only from the application build.
+          if [[ -z "${BUILD_COMMAND}" ]]; then
+            echo "::error::build-command must write the cf Build Output" >&2
+            exit 1
+          fi
+          if [[ -n "${WORKERS_AI_STS_POLICY:-}" || -n "${WORKERS_AI_STS_ACCOUNT:-}" ]]; then
+            if [[ -z "${WORKERS_AI_STS_POLICY:-}" || -z "${WORKERS_AI_STS_ACCOUNT:-}" || -z "${BUILD_COMMAND}" ]]; then
+              echo "::error::Workers AI STS requires workers-ai-sts-policy, workers-ai-sts-account and build-command" >&2
+              exit 1
+            fi
+          fi
+          safe_path='^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
+          [[ "${WORKING_DIRECTORY}" =~ ${safe_path} ]]
+          [[ "${UNATTESTED_ARTIFACT_DIRECTORY}" =~ ^$|${safe_path} ]]
+          [[ ! "/${UNATTESTED_ARTIFACT_DIRECTORY}/" =~ /\.\.?/ ]]
+          INSTALL_DIRECTORY="${INSTALL_DIRECTORY:-${WORKING_DIRECTORY}}"
+          [[ "${INSTALL_DIRECTORY}" =~ ${safe_path} ]]
+          [[ ! "/${INSTALL_DIRECTORY}/" =~ /\.\./ ]]
+          [[ "${BUILD_OUTPUT_DIRECTORY}" =~ ${safe_path} ]]
+          [[ ! "/${WORKING_DIRECTORY}/" =~ /\.\./ ]]
+          [[ ! "/${BUILD_OUTPUT_DIRECTORY}/" =~ /\.\./ ]]
+          [[ "${D1_MIGRATIONS_DIRECTORY}" =~ ^$|${safe_path}$ ]]
+          [[ "${ARTIFACT_NAME}" =~ ^[a-z0-9]([a-z0-9-]{0,62})$ ]]
+          test -d "${WORKING_DIRECTORY}"
+          test -f "${INSTALL_DIRECTORY}/package.json"
+          # Exactly one supported lockfile selects the package manager. Bun has no
+          # pnpm-style version enforcement, so its version must be pinned exactly.
+          lockfiles=0
+          for lockfile in pnpm-lock.yaml bun.lock package-lock.json; do
+            if [[ -e "${INSTALL_DIRECTORY}/${lockfile}" ]]; then lockfiles=$((lockfiles + 1)); fi
+          done
+          if (( lockfiles > 1 )); then
+            echo "::error::install-directory has more than one of pnpm-lock.yaml, bun.lock and package-lock.json" >&2
+            exit 1
+          fi
+          if [[ -f "${INSTALL_DIRECTORY}/pnpm-lock.yaml" ]]; then
+            package_manager=pnpm
+          elif [[ -f "${INSTALL_DIRECTORY}/package-lock.json" ]]; then
+            package_manager=npm
+          elif [[ -f "${INSTALL_DIRECTORY}/bun.lock" ]]; then
+            bun_version="$(jq -r '.packageManager // ""' "${INSTALL_DIRECTORY}/package.json")"
+            if [[ ! "${bun_version}" =~ ^bun@[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::a Bun install-directory's package.json must set packageManager to an exact bun@x.y.z" >&2
+              exit 1
+            fi
+            package_manager=bun
+          else
+            echo "::error::install-directory needs pnpm-lock.yaml, bun.lock or package-lock.json" >&2
+            exit 1
+          fi
+          # Selectors are passed to pnpm as separate arguments, never through a
+          # shell, and can't start with "-", so none can be read as another option.
+          while read -r selector; do
+            [[ -n "${selector}" ]] || continue
+            if [[ "${package_manager}" != "pnpm" ]]; then
+              echo "::error::install-filter needs a pnpm install-directory" >&2
+              exit 1
+            fi
+            if [[ ! "${selector}" =~ ^[A-Za-z0-9@./_{}!^*][A-Za-z0-9@./_{}!^*-]*$ ]]; then
+              echo "::error::install-filter selector ${selector} is malformed" >&2
+              exit 1
+            fi
+          done <<< "${INSTALL_FILTER}"
+          echo "package-manager=${package_manager}" >> "${GITHUB_OUTPUT}"
+          if [[ ! "${TIMEOUT_MINUTES}" =~ ^[1-9][0-9]*$ ]] || (( TIMEOUT_MINUTES > 120 )); then
+            echo "::error::timeout-minutes must be a whole number of minutes from 1 to 120" >&2
+            exit 1
+          fi
+          if [[ -n "${D1_MIGRATIONS_DIRECTORY}" ]]; then
+            test ! -L "${WORKING_DIRECTORY}/${D1_MIGRATIONS_DIRECTORY}"
+            test -d "${WORKING_DIRECTORY}/${D1_MIGRATIONS_DIRECTORY}"
+          fi
+
+      - if: ${{ steps.validate.outputs.package-manager == 'pnpm' }}
+        uses: $/vendor/pnpm/action-setup
+        with:
+          package_json_file: ${{ inputs.install-directory || inputs.working-directory }}/package.json
+
+      # The version comes from packageManager, validated above. no-cache keeps
+      # the Bun executable out of the repository-writable Actions cache.
+      - if: ${{ steps.validate.outputs.package-manager == 'bun' }}
+        uses: $/vendor/oven-sh/setup-bun
+        with:
+          bun-version-file: ${{ inputs.install-directory || inputs.working-directory }}/package.json
+          no-cache: true
+
+      # setup-node keys the pnpm store by the lockfile alone. A filtered install
+      # fetches only part of the store, so it would save that part under the key a
+      # full install restores; it runs without the cache instead.
+      - if: ${{ steps.validate.outputs.package-manager == 'pnpm' && inputs.install-filter == '' }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.24.0
+          cache: pnpm
+          cache-dependency-path: ${{ inputs.install-directory || inputs.working-directory }}/pnpm-lock.yaml
+
+      - if: ${{ steps.validate.outputs.package-manager == 'pnpm' && inputs.install-filter != '' }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+
+      - if: ${{ steps.validate.outputs.package-manager != 'pnpm' }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+
+      - name: Prepare build cache
+        if: ${{ inputs.build-cache-paths != '' }}
+        id: build-cache
+        shell: bash
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
+          INSTALL_DIRECTORY: ${{ inputs.install-directory || inputs.working-directory }}
+          BUILD_CACHE_PATHS: ${{ inputs.build-cache-paths }}
+          BUILD_CACHE_KEY_FILES: ${{ inputs.build-cache-key-files }}
+          # In a reusable workflow these identify the caller. GitHub already
+          # scopes caches to a repository; the immutable repository ID keeps
+          # keys distinct even if that scoping or a repository name changes.
+          REPOSITORY_ID: ${{ github.repository_id }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          safe_path='^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
+          safe_glob='^[A-Za-z0-9._*-]+(/[A-Za-z0-9._*-]+)*$'
+          relative_segment='/(\.|\.\.)/'
+          git_segment='/\.git/'
+          invalid() {
+            echo "::error::$1" >&2
+            exit 1
+          }
+          [[ "${REPOSITORY_ID}" =~ ^[1-9][0-9]*$ ]] || invalid "repository ID is malformed"
+          [[ "${COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]] || invalid "commit SHA is malformed"
+          INSTALL_DIRECTORY="${INSTALL_DIRECTORY:-${WORKING_DIRECTORY}}"
+          [[ "${INSTALL_DIRECTORY}" =~ ${safe_path} ]] || invalid "install-directory is malformed"
+          [[ ! "/${INSTALL_DIRECTORY}/" =~ /\.\./ ]] || invalid "install-directory must stay inside the repository"
+          # Validation already required exactly one of these lockfiles.
+          lockfile=pnpm-lock.yaml
+          if [[ -f "${INSTALL_DIRECTORY}/bun.lock" ]]; then lockfile=bun.lock; fi
+          if [[ -f "${INSTALL_DIRECTORY}/package-lock.json" ]]; then lockfile=package-lock.json; fi
+          cd "${WORKING_DIRECTORY}"
+
+          paths=()
+          while read -r path; do
+            [[ -n "${path}" ]] || continue
+            if [[ ! "${path}" =~ ${safe_path} ]] ||
+              [[ "/${path}/" =~ ${relative_segment} ]] ||
+              [[ "/${path}/" =~ ${git_segment} ]]; then
+              invalid "build cache path ${path} must be a directory below working-directory"
+            fi
+            # Restored entries must never replace source the build compiles, including
+            # the files of submodules checked out above.
+            [[ -z "$(git ls-files --recurse-submodules -- "${path}")" ]] ||
+              invalid "build cache path ${path} contains tracked files"
+            # The cache is restored before the install, and npm ci deletes
+            # node_modules, so a cache there would never be used.
+            if [[ "${lockfile}" == "package-lock.json" && "/${path}/" == */node_modules/* ]]; then
+              invalid "build cache path ${path} is under node_modules, which npm ci deletes before it installs"
+            fi
+            paths+=("${path}")
+          done <<< "${BUILD_CACHE_PATHS}"
+          (( ${#paths[@]} > 0 )) || invalid "build-cache-paths lists no directories"
+
+          pathspecs=(package.json)
+          # The shared lockfile may live above the app. Top-anchored pathspecs
+          # keep it in the cache key without allowing caller-supplied traversal.
+          install_prefix="${INSTALL_DIRECTORY#./}"
+          if [[ "${install_prefix}" == "." ]]; then install_prefix=""; else install_prefix="${install_prefix}/"; fi
+          pathspecs+=(":(top)${install_prefix}package.json" ":(top)${install_prefix}${lockfile}")
+          while read -r pattern; do
+            [[ -n "${pattern}" ]] || continue
+            if [[ ! "${pattern}" =~ ${safe_glob} ]] ||
+              [[ "/${pattern}/" =~ ${relative_segment} ]]; then
+              invalid "build cache key file ${pattern} must be a glob below working-directory"
+            fi
+            pathspecs+=(":(glob)${pattern}")
+          done <<< "${BUILD_CACHE_KEY_FILES}"
+
+          # Every pattern must match a tracked file so a typo cannot silently
+          # share one cache across configuration changes.
+          git ls-files --error-unmatch -- "${pathspecs[@]}" > /dev/null ||
+            invalid "every build cache key file pattern must match a tracked file"
+          digest="$(
+            {
+              printf 'directory %s\n' "${WORKING_DIRECTORY}"
+              printf 'path %s\n' "${paths[@]}"
+              git ls-files -z -- "${pathspecs[@]}" \
+                | LC_ALL=C sort -z \
+                | xargs -0 sha256sum
+            } | sha256sum | cut -d ' ' -f 1
+          )"
+          prefix="worker-build-v1-${REPOSITORY_ID}-${RUNNER_OS}-${digest}-"
+          delimiter="EOF_$(openssl rand -hex 16)"
+          {
+            echo "key=${prefix}${COMMIT_SHA}"
+            echo "restore-key=${prefix}"
+            echo "paths<<${delimiter}"
+            for path in "${paths[@]}"; do
+              if [[ "${WORKING_DIRECTORY}" == "." ]]; then
+                echo "${path}"
+              else
+                echo "${WORKING_DIRECTORY}/${path}"
+              fi
+            done
+            echo "${delimiter}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Restore build cache
+        if: ${{ inputs.build-cache-paths != '' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.build-cache.outputs.paths }}
+          key: ${{ steps.build-cache.outputs.key }}
+          restore-keys: ${{ steps.build-cache.outputs.restore-key }}
+
+      # Like build-command, this runs the repository's own code in this job with
+      # no provider credentials. It can do nothing build-command can't already.
+      - name: Prepare dependencies
+        if: ${{ inputs.pre-install-command != '' }}
+        shell: bash
+        working-directory: ${{ inputs.install-directory || inputs.working-directory }}
+        env:
+          PRE_INSTALL_COMMAND: ${{ inputs.pre-install-command }}
+        run: |
+          set -euo pipefail
+          bash --noprofile --norc -eo pipefail -c "${PRE_INSTALL_COMMAND}"
+
+      - name: Install dependencies
+        shell: bash
+        env:
+          INSTALL_DIRECTORY: ${{ inputs.install-directory || inputs.working-directory }}
+          PACKAGE_MANAGER: ${{ steps.validate.outputs.package-manager }}
+          INSTALL_FILTER: ${{ inputs.install-filter }}
+        run: |
+          set -euo pipefail
+          cd "${INSTALL_DIRECTORY}"
+          if [[ "${PACKAGE_MANAGER}" == "npm" ]]; then
+            # npm ci installs exactly the lockfile. No dependency install script
+            # runs, and npm cannot exempt the root package, so a project runs
+            # its own lifecycle scripts from build-command.
+            npm ci --ignore-scripts --no-audit --no-fund
+          else
+            # Validation allowed install-filter only for pnpm.
+            args=(install --frozen-lockfile)
+            while read -r selector; do
+              [[ -n "${selector}" ]] || continue
+              args+=(--filter "${selector}")
+            done <<< "${INSTALL_FILTER}"
+            "${PACKAGE_MANAGER}" "${args[@]}"
+          fi
+
+      - name: Request a Workers AI token from Cloudflare STS
+        if: ${{ inputs.workers-ai-sts-policy != '' }}
+        id: workers-ai-sts
+        uses: $/actions/cloudflare-sts
+        with:
+          policy: ${{ inputs.workers-ai-sts-policy }}
+          account: ${{ inputs.workers-ai-sts-account }}
+
+      # build-environment reaches only this step, and only the build command's
+      # process: it is exported in this shell, never passed as arguments, and the
+      # raw secret is unset first. The build command is the caller's own code,
+      # which its other jobs can already run with the same secrets. GitHub masks
+      # a multi-line secret line by line, so `NAME=value` but not a bare `value`;
+      # each value is masked on its own before the build command can print it.
+      - name: Build application
+        if: ${{ inputs.build-command != '' }}
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          BUILD_COMMAND: ${{ inputs.build-command }}
+          BUILD_ENVIRONMENT: ${{ secrets.build-environment }}
+          WORKERS_AI_STS_TOKEN: ${{ steps.workers-ai-sts.outputs.token }}
+          WORKERS_AI_STS_ACCOUNT_ID: ${{ steps.workers-ai-sts.outputs.account-id }}
+        run: |
+          set -euo pipefail
+          names=()
+          if [[ -n "${WORKERS_AI_STS_TOKEN:-}" ]]; then
+            export CLOUDFLARE_ACCOUNT_ID="${WORKERS_AI_STS_ACCOUNT_ID:?missing STS account ID}"
+            export CLOUDFLARE_API_TOKEN="${WORKERS_AI_STS_TOKEN}"
+            names+=(CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN)
+          fi
+          unset WORKERS_AI_STS_TOKEN WORKERS_AI_STS_ACCOUNT_ID
+          while IFS= read -r line || [[ -n "${line}" ]]; do
+            # A secret saved with CRLF line endings would otherwise export each
+            # value with a trailing carriage return.
+            line="${line%$'\r'}"
+            [[ -n "${line}" ]] || continue
+            name="${line%%=*}"
+            if [[ "${line}" != *=* || ! "${name}" =~ ^[A-Z][A-Z0-9_]{0,63}$ ]]; then
+              echo "::error::build-environment lines must be NAME=value with an upper-case NAME" >&2
+              exit 1
+            fi
+            case "${name}" in
+              GITHUB_* | RUNNER_* | ACTIONS_* | INPUT_* | STATE_* | BASH_* | LD_* | DYLD_* | \
+                CI | HOME | PATH | SHELL | PWD | OLDPWD | TMPDIR | ENV | IFS | PS4 | SHELLOPTS | \
+                NODE_OPTIONS | NODE_PATH | NODE_EXTRA_CA_CERTS | BUILD_COMMAND | BUILD_ENVIRONMENT)
+                echo "::error::build-environment cannot set ${name}" >&2
+                exit 1
+                ;;
+            esac
+            [[ ! " ${names[*]} " == *" ${name} "* ]] || {
+              echo "::error::build-environment sets ${name} twice" >&2
+              exit 1
+            }
+            names+=("${name}")
+            value="${line#*=}"
+            # Workflow commands unescape %25, so escape a literal % first.
+            if [[ -n "${value}" ]]; then echo "::add-mask::${value//%/%25}"; fi
+            export "${name}=${value}"
+          done <<< "${BUILD_ENVIRONMENT}"
+          unset BUILD_ENVIRONMENT line value
+          if (( ${#names[@]} > 0 )); then echo "build-environment sets ${names[*]}"; fi
+          bash --noprofile --norc -eo pipefail -c "${BUILD_COMMAND}"
+
+      # build-command already bundled the Worker. This step copies its bundle
+      # where Wrangler's no_bundle output would go and writes its configuration,
+      # read with the project's locked @cloudflare/config, in the shape
+      # Wrangler's unstable_readConfig returns. The steps after it match
+      # cloudflare-deploy-broker-build.yml's (testdata checks they stay so), so
+      # both builders apply the same checks and attest the same manifests.
+      - name: Stage cf Build Output
+        shell: bash
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
+          BUILD_OUTPUT_DIRECTORY: ${{ inputs.build-output-directory }}
+          D1_MIGRATIONS_DIRECTORY: ${{ inputs.d1-migrations-directory }}
+        run: |
+          set -euo pipefail
+          cd "${WORKING_DIRECTORY}"
+          node --input-type=module <<'NODE'
+          import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+          import { posix, relative, resolve } from "node:path";
+          // The locked copy the project installed, never one downloaded here.
+          const {
+            BuildOutputRootConfigSchema,
+            BuildOutputWorkerConfigSchema,
+            CloudflareConfigSchema,
+            convertToWranglerConfig,
+          } = await import("@cloudflare/config");
+
+          function invariant(condition, message) {
+            if (!condition) throw new Error(message);
+          }
+          const output = resolve(process.env.BUILD_OUTPUT_DIRECTORY, "v1");
+          const worker = resolve(output, "workers/default");
+          const read = (path) => {
+            invariant(existsSync(path), `the cf Build Output has no ${path}; build-command must write it, for example with vite build`);
+            return JSON.parse(readFileSync(path, "utf8"));
+          };
+          const root = BuildOutputRootConfigSchema.parse(read(resolve(output, "config.json")));
+          const { manifest, ...workerConfig } = BuildOutputWorkerConfigSchema.parse(read(resolve(worker, "worker.config.json")));
+          const config = convertToWranglerConfig(CloudflareConfigSchema.parse({ ...root.settings, worker: workerConfig }));
+          invariant((config.containers ?? []).length === 0, "Containers need cloudflare-deploy-broker-build.yml, which builds and attests their images");
+
+          // Symlinks are copied as symlinks, which staging refuses.
+          const build = resolve(process.env.RUNNER_TEMP, "cloudflare-worker-build");
+          cpSync(resolve(worker, "bundle"), build, { recursive: true, verbatimSymlinks: true });
+          const mainModule = manifest?.mainModule ?? "index.js";
+          invariant(/^[A-Za-z0-9._-]+\.m?js$/.test(mainModule), `cf main module ${mainModule} must be a JavaScript file at the top of the bundle`);
+          config.main = resolve(worker, "bundle", mainModule);
+          config.no_bundle = true;
+          // Staging skips a top-level README.md as Wrangler's own note, so a
+          // cf module by that name would never be uploaded.
+          invariant(!existsSync(resolve(build, "README.md")), "the cf bundle has a top-level README.md, which the deploy broker does not upload; rename it");
+          const bundleFiles = readdirSync(build, { recursive: true, withFileTypes: true })
+            .filter((entry) => !entry.isDirectory())
+            .map((entry) => posix.join(relative(build, entry.parentPath).split("\\").join("/"), entry.name));
+          // A module the manifest types explicitly gets a rule for its file
+          // name; every other module follows Wrangler's default rules. Rules
+          // match file names alone, so a typed module's name must be unique.
+          const ruleTypes = { esm: "ESModule", text: "Text", data: "Data", wasm: "CompiledWasm", cjs: "CommonJS" };
+          const rules = [];
+          for (const [name, { type }] of Object.entries(manifest?.modules ?? {})) {
+            if (type === "sourcemap" || name === mainModule) continue;
+            invariant(ruleTypes[type] !== undefined, `cf module ${name} has type ${type}, which the deploy broker does not upload`);
+            const sameName = bundleFiles.filter((file) => posix.basename(file) === posix.basename(name));
+            invariant(sameName.length <= 1, `cf module ${name} shares its file name with ${sameName.filter((file) => file !== name).join(", ")}; the deploy broker types modules by file name, so rename one`);
+            rules.push({ type: ruleTypes[type], globs: [`**/${posix.basename(name)}`], fallthrough: true });
+          }
+          if (rules.length > 0) config.rules = rules;
+
+          // Static assets sit next to the bundle. cf binds them only when the
+          // configuration declares a binding; the broker needs one either way.
+          const assets = resolve(worker, "assets");
+          if (existsSync(assets)) {
+            config.assets = { ...config.assets, directory: assets, binding: config.assets?.binding ?? "ASSETS" };
+          }
+
+          // The Worker reaches its own Durable Object classes through
+          // ctx.exports, which needs no binding, but the broker deploys a
+          // class only with one. Each unbound live class gets its name in
+          // upper snake case, such as RULE_CLOCK for RuleClock. The name must
+          // be free: the attested configuration omits secrets, so a clash
+          // with one would otherwise show only at deploy.
+          const durableObjects = (config.durable_objects ??= {});
+          durableObjects.bindings ??= [];
+          const usedNames = new Set([...Object.keys(workerConfig.env ?? {}), ...(config.assets?.binding === undefined ? [] : [config.assets.binding])]);
+          for (const [className, value] of Object.entries(config.exports ?? {})) {
+            if (value?.type !== "durable-object" || !(value.state === undefined || value.state === "created")) continue;
+            if (durableObjects.bindings.some((binding) => binding.class_name === className && binding.script_name === undefined)) continue;
+            const name = className.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toUpperCase();
+            invariant(!usedNames.has(name), `Durable Object class ${className} needs a binding named ${name}, which cloudflare.config.ts already uses; rename that binding`);
+            usedNames.add(name);
+            durableObjects.bindings.push({ name, class_name: className });
+          }
+          if (durableObjects.bindings.length === 0) delete config.durable_objects;
+
+          // cloudflare.config.ts has no field for D1 migrations, so they belong
+          // to the one D1 binding.
+          const migrations = process.env.D1_MIGRATIONS_DIRECTORY ?? "";
+          if (migrations !== "") {
+            const databases = config.d1_databases ?? [];
+            invariant(databases.length === 1, "d1-migrations-directory needs exactly one D1 binding");
+            databases[0].migrations_dir = resolve(migrations);
+          }
+
+          const path = resolve(process.env.RUNNER_TEMP, "cloudflare-worker-config/wrangler.json");
+          mkdirSync(resolve(path, ".."), { recursive: true });
+          writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o644 });
+          console.log(`Staged ${config.name} from the cf Build Output in ${process.env.BUILD_OUTPUT_DIRECTORY}`);
+          NODE
+
+      - name: Stage and hash Worker module
+        id: prepare
+        shell: bash
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
+          WRANGLER_CONFIG: ${{ runner.temp }}/cloudflare-worker-config/wrangler.json
+          WRANGLER_ENVIRONMENT: ""
+        run: |
+          set -euo pipefail
+          cd "${WORKING_DIRECTORY:-.}"
+          node --input-type=module <<'NODE'
+          import { createHash } from "node:crypto";
+          import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+          import { dirname, join, parse, posix, relative, resolve } from "node:path";
+
+          // The broker uploads index.js plus, when Wrangler emits them, the
+          // additional modules its bundle imports (ES module chunks, Text,
+          // Data and CompiledWasm). Every additional module is listed in an
+          // attested manifest; single-module builds emit no manifest.
+          const MAX_MODULES = 1000;
+          const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
+          const build = resolve(process.env.RUNNER_TEMP, "cloudflare-worker-build");
+          const artifact = resolve(process.env.RUNNER_TEMP, "cloudflare-worker-artifact");
+          const output = process.env.GITHUB_OUTPUT;
+          const codeUnit = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
+          let config;
+          async function wranglerConfig() {
+            if (config === undefined) {
+              const unstable_readConfig = ({ config }) => JSON.parse(process.getBuiltinModule("node:fs").readFileSync(config, "utf8"));
+              const environment = process.env.WRANGLER_ENVIRONMENT ?? "";
+              config = unstable_readConfig(
+                { config: resolve(process.env.WRANGLER_CONFIG), ...(environment === "" ? {} : { env: environment }) },
+                { hideWarnings: true },
+              );
+            }
+            return config;
+          }
+
+          const files = [];
+          (function walk(directory) {
+            for (const entry of readdirSync(directory, { withFileTypes: true })) {
+              const path = join(directory, entry.name);
+              const name = relative(build, path).split("\\").join("/");
+              const stat = lstatSync(path);
+              if (stat.isSymbolicLink()) throw new Error(`Wrangler output contains a symlink: ${name}`);
+              if (stat.isDirectory()) walk(path);
+              else if (stat.isFile()) files.push(name);
+              else throw new Error(`Wrangler output contains an unsupported file: ${name}`);
+            }
+          })(build);
+          // Wrangler writes its bundle as <main name>.js and, under no_bundle,
+          // copies the entry under its own file name. Only that file can be the
+          // main module; any other top-level script is an additional module.
+          const { main: entry, no_bundle: noBundle } = await wranglerConfig();
+          if (typeof entry !== "string" || entry === "") throw new Error("Wrangler configuration has no main module");
+          const main = noBundle === true ? parse(entry).base : `${parse(entry).name}.js`;
+          if (!/\.m?js$/.test(main)) throw new Error(`Worker main module ${main} is not JavaScript`);
+          if (!files.includes(main)) throw new Error(`Wrangler output does not contain the main module ${main}`);
+          const present = new Set(files);
+          // Source maps are never uploaded. README.md is Wrangler's own note.
+          const additional = files
+            .filter((name) => name !== main && name !== "README.md" && !(name.endsWith(".map") && present.has(name.slice(0, -4))))
+            .sort(codeUnit);
+
+          mkdirSync(artifact, { recursive: true });
+          const mainBytes = readFileSync(join(build, main));
+          writeFileSync(join(artifact, "index.js"), mainBytes, { mode: 0o644 });
+          if (mainBytes.byteLength === 0) throw new Error("Worker main module is empty");
+          let lines = `module-digest=${createHash("sha256").update(mainBytes).digest("hex")}\n`;
+
+          if (additional.length > 0) {
+            if (additional.length > MAX_MODULES) throw new Error(`Wrangler emitted ${additional.length} additional modules; at most ${MAX_MODULES} are supported`);
+            // Wrangler matches a rule glob against the import specifier or the
+            // source path, and neither survives into its output; only the file
+            // name does. A **/*<suffix> or **/<file name> glob depends on the
+            // file name alone, so only those can be classified exactly as
+            // Wrangler did. Any other configured glob fails the build.
+            const matcher = (glob) => {
+              const match = /^\*\*\/(\*?)([A-Za-z0-9._-]+)$/.exec(glob);
+              if (match === null) {
+                throw new Error(`Wrangler module rule glob ${JSON.stringify(glob)} is unsupported; use **/*<suffix> or **/<file name>`);
+              }
+              const [, star, tail] = match;
+              return star === "" ? (file) => file === tail : (file) => file.endsWith(tail);
+            };
+            const configured = (await wranglerConfig()).rules ?? [];
+            // Wrangler's default rules follow the configured ones. The builder
+            // also accepts ES module files, which Wrangler emits only through a
+            // configured rule, and names CommonJS so that it fails clearly.
+            // Wrangler strips the ?module query from module names, so **/*.wasm
+            // covers its **/*.wasm?module default.
+            const defaults = [
+              { type: "Text", globs: ["**/*.txt", "**/*.html", "**/*.sql"] },
+              { type: "Data", globs: ["**/*.bin"] },
+              { type: "CompiledWasm", globs: ["**/*.wasm"] },
+              { type: "ESModule", globs: ["**/*.js", "**/*.mjs"] },
+              { type: "CommonJS", globs: ["**/*.cjs"] },
+            ];
+            // As in Wrangler's parseRules, a rule without fallthrough: true
+            // removes every later rule of the same type.
+            const completed = new Set();
+            const rules = [];
+            for (const rule of [...configured, ...defaults]) {
+              if (completed.has(rule.type)) continue;
+              rules.push({ type: rule.type, matchers: (rule.globs ?? []).map(matcher) });
+              if (rule.fallthrough !== true) completed.add(rule.type);
+            }
+            const types = { ESModule: "esm", Text: "text", Data: "data", CompiledWasm: "compiled-wasm" };
+            const classify = (name) => {
+              // Wrangler prefixes copied non-JavaScript modules with a 40-hex content hash.
+              const file = posix.basename(name).replace(/^[0-9a-f]{40}-/, "");
+              for (const rule of rules) {
+                if (!rule.matchers.some((matches) => matches(file))) continue;
+                const type = types[rule.type];
+                if (type === undefined) throw new Error(`Wrangler module ${name} has type ${rule.type}, which the deploy broker does not upload`);
+                return type;
+              }
+              throw new Error(`Wrangler module ${name} matches no module rule`);
+            };
+            // The broker uploads the main module as index.js. An additional ES
+            // module that imports it by Wrangler's file name would reference a
+            // module that is never uploaded.
+            const mainReferences = main === "index.js" ? [] : ['"', "'", "`"].map((quote) => `/${main}${quote}`);
+            let totalBytes = mainBytes.byteLength;
+            const modules = [];
+            for (const name of additional) {
+              const segments = name.split("/");
+              if (
+                !/^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(name) ||
+                name.length > 256 ||
+                name === "index.js" ||
+                segments.some((segment) => segment === "." || segment === ".." || segment.length > 128)
+              ) {
+                throw new Error(`Wrangler module has an unsafe name: ${name}`);
+              }
+              const type = classify(name);
+              const bytes = readFileSync(join(build, name));
+              if (type === "esm") {
+                const source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+                if (mainReferences.some((reference) => source.includes(reference))) {
+                  throw new Error(`Wrangler module ${name} references the main module as ${main}, which the deploy broker uploads as index.js`);
+                }
+              }
+              totalBytes += bytes.byteLength;
+              const staged = join(artifact, "modules", name);
+              mkdirSync(dirname(staged), { recursive: true });
+              writeFileSync(staged, bytes, { mode: 0o644 });
+              modules.push({ name, type, sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.byteLength });
+            }
+            if (totalBytes > MAX_TOTAL_BYTES) throw new Error(`Worker modules total ${totalBytes} bytes; at most ${MAX_TOTAL_BYTES} are supported`);
+            const manifest = `${JSON.stringify({ schemaVersion: 1, modules })}\n`;
+            writeFileSync(join(artifact, "worker-modules.json"), manifest, { mode: 0o644 });
+            lines += `modules-enabled=true\nmodules-digest=${createHash("sha256").update(manifest).digest("hex")}\n`;
+          }
+          writeFileSync(output, lines, { flag: "a" });
+          NODE
+
+      - name: Attest Worker module
+        if: ${{ !inputs.check-only }}
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: index.js
+          subject-digest: sha256:${{ steps.prepare.outputs.module-digest }}
+          show-summary: false
+
+      - name: Attest additional Worker modules
+        if: ${{ !inputs.check-only && steps.prepare.outputs.modules-enabled == 'true' }}
+        id: attest-modules
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: worker-modules.json
+          subject-digest: sha256:${{ steps.prepare.outputs.modules-digest }}
+          show-summary: false
+
+      - name: Stage and hash static assets
+        id: prepare-assets
+        shell: bash
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
+          WRANGLER_CONFIG: ${{ runner.temp }}/cloudflare-worker-config/wrangler.json
+          WRANGLER_ENVIRONMENT: ""
+        run: |
+          set -euo pipefail
+          cd "${WORKING_DIRECTORY}"
+          node --input-type=module <<'NODE'
+          import { createHash } from "node:crypto";
+          import {
+            copyFileSync,
+            existsSync,
+            lstatSync,
+            mkdirSync,
+            readFileSync,
+            readdirSync,
+            writeFileSync,
+          } from "node:fs";
+          import { dirname, extname, join, posix, relative, resolve } from "node:path";
+          const unstable_readConfig = ({ config }) => JSON.parse(process.getBuiltinModule("node:fs").readFileSync(config, "utf8"));
+
+          const output = process.env.GITHUB_OUTPUT;
+          const configPath = resolve(process.env.WRANGLER_CONFIG);
+          const environment = process.env.WRANGLER_ENVIRONMENT ?? "";
+          const config = unstable_readConfig(
+            { config: configPath, ...(environment === "" ? {} : { env: environment }) },
+            { hideWarnings: true },
+          );
+          if (config.assets === undefined) {
+            writeFileSync(output, "assets-enabled=false\n", { flag: "a" });
+            process.exit(0);
+          }
+          if (typeof config.assets.directory !== "string" || typeof config.assets.binding !== "string") {
+            throw new Error("static assets require explicit directory and binding values");
+          }
+          const root = resolve(dirname(configPath), config.assets.directory);
+          if (!lstatSync(root).isDirectory()) throw new Error("static asset directory is not a directory");
+          if (existsSync(join(root, ".assetsignore"))) {
+            throw new Error(".assetsignore is not supported by the deploy broker");
+          }
+          const artifactRoot = resolve(process.env.RUNNER_TEMP, "cloudflare-worker-artifact");
+          const stagedRoot = resolve(artifactRoot, "static-assets");
+          // The broker uploads an asset whose extension is not listed with no
+          // Content-Type. Listed types are IANA-registered, with charset=utf-8 on
+          // text types, except the de facto image/x-icon and video/webm, which
+          // IANA has not registered. Extensions with no registered type or more
+          // than one meaning, such as pdf.js .bcmap and .ts (TypeScript or an
+          // MPEG transport stream), stay unlisted.
+          const mediaTypes = new Map(Object.entries({
+            ".avif": "image/avif",
+            ".css": "text/css; charset=utf-8",
+            ".csv": "text/csv; charset=utf-8",
+            ".gif": "image/gif",
+            ".glb": "model/gltf-binary",
+            ".htm": "text/html; charset=utf-8",
+            ".html": "text/html; charset=utf-8",
+            ".ico": "image/x-icon",
+            ".jpeg": "image/jpeg",
+            ".jpg": "image/jpeg",
+            ".js": "text/javascript; charset=utf-8",
+            ".json": "application/json",
+            ".m3u8": "application/vnd.apple.mpegurl",
+            ".map": "application/json",
+            ".md": "text/markdown; charset=utf-8",
+            ".mjs": "text/javascript; charset=utf-8",
+            ".mp4": "video/mp4",
+            ".pdf": "application/pdf",
+            ".png": "image/png",
+            ".svg": "image/svg+xml",
+            ".ttf": "font/ttf",
+            ".txt": "text/plain; charset=utf-8",
+            ".wasm": "application/wasm",
+            ".webm": "video/webm",
+            ".webmanifest": "application/manifest+json",
+            ".webp": "image/webp",
+            ".woff": "font/woff",
+            ".woff2": "font/woff2",
+            ".xml": "application/xml",
+            ".yaml": "application/yaml",
+            ".yml": "application/yaml",
+            ".zip": "application/zip",
+          }));
+          // An LFS file that lfs-exclude skipped, or that was never fetched, is
+          // still its pointer: a short text file that starts with this line.
+          // Deployed, it would replace the real file. git-lfs reads only files
+          // under 1 KiB as pointers.
+          const lfsPointer = Buffer.from("version https://git-lfs.github.com/spec/v1");
+          const lfsPointerMaxBytes = 1024;
+          const files = [];
+          function walk(directory) {
+            for (const entry of readdirSync(directory, { withFileTypes: true })) {
+              const path = join(directory, entry.name);
+              const stat = lstatSync(path);
+              const name = relative(root, path).split("/").join(posix.sep);
+              if (stat.isSymbolicLink()) throw new Error(`static asset path is a symlink: ${name}`);
+              if (stat.isDirectory()) {
+                walk(path);
+                continue;
+              }
+              if (!stat.isFile() || ["_headers", "_redirects"].includes(name)) continue;
+              if (name === "_worker.js" || name.startsWith("_worker.js/")) {
+                throw new Error("static assets cannot expose a Pages _worker.js file");
+              }
+              const segments = name.split("/");
+              if (!/^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(name) || segments.some((segment) => segment === "." || segment === ".." || segment.length > 128) || name.length > 511) {
+                throw new Error(`static asset has an unsafe name: ${name}`);
+              }
+              const bytes = readFileSync(path);
+              // Cloudflare's per-file asset limit; each policy sets its own lower limit.
+              if (bytes.byteLength > 25 * 1024 * 1024) {
+                throw new Error(`static asset has an invalid size: ${name}`);
+              }
+              if (bytes.byteLength < lfsPointerMaxBytes && bytes.subarray(0, lfsPointer.byteLength).equals(lfsPointer)) {
+                throw new Error(`static asset is a Git LFS pointer, not the file it points to: ${name}; fetch it with lfs, or keep it out of the asset directory`);
+              }
+              const staged = resolve(stagedRoot, name);
+              mkdirSync(dirname(staged), { recursive: true });
+              copyFileSync(path, staged);
+              files.push({
+                path: `/${name}`,
+                sha256: createHash("sha256").update(bytes).digest("hex"),
+                size: bytes.byteLength,
+                mediaType: mediaTypes.get(extname(name).toLowerCase()) ?? null,
+              });
+            }
+          }
+          walk(root);
+          // The broker requires code-unit order; localeCompare sorts by locale
+          // collation, which orders "index-a.css" before "Pilat.woff2".
+          files.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
+          const totalBytes = files.reduce((total, file) => total + file.size, 0);
+          // The largest asset sets the broker accepts; each policy sets its own
+          // limits. Brokers whose staged archives may reach 1.25 GiB accept 1 GiB
+          // of assets; older ones reject a policy that allows more than 256 MiB.
+          if (files.length === 0 || files.length > 20000 || totalBytes > 1024 * 1024 * 1024) {
+            throw new Error("static asset directory exceeds broker limits");
+          }
+          function optionalUtf8(name) {
+            const path = join(root, name);
+            if (!existsSync(path)) return null;
+            const bytes = readFileSync(path);
+            if (bytes.byteLength > 128 * 1024) throw new Error(`${name} exceeds 128 KiB`);
+            return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+          }
+          const manifest = `${JSON.stringify({
+            schemaVersion: 1,
+            files,
+            headers: optionalUtf8("_headers"),
+            redirects: optionalUtf8("_redirects"),
+          })}\n`;
+          if (Buffer.byteLength(manifest) > 4 * 1024 * 1024) {
+            throw new Error("static asset manifest exceeds 4 MiB");
+          }
+          writeFileSync(resolve(artifactRoot, "static-assets.json"), manifest, { mode: 0o644 });
+          const digest = createHash("sha256").update(manifest).digest("hex");
+          writeFileSync(output, `assets-enabled=true\nassets-digest=${digest}\n`, { flag: "a" });
+          NODE
+
+      - name: Attest static asset manifest
+        if: ${{ !inputs.check-only && steps.prepare-assets.outputs.assets-enabled == 'true' }}
+        id: attest-assets
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: static-assets.json
+          subject-digest: sha256:${{ steps.prepare-assets.outputs.assets-digest }}
+          show-summary: false
+
+      - name: Stage and hash Worker configuration
+        id: prepare-configuration
+        shell: bash
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
+          D1_MIGRATIONS_DIRECTORY: ${{ inputs.d1-migrations-directory }}
+          WRANGLER_CONFIG: ${{ runner.temp }}/cloudflare-worker-config/wrangler.json
+          WRANGLER_ENVIRONMENT: ""
+          DISPATCH_NAMESPACE: ""
+          CONTAINER_IMAGE_REFERENCE: ""
+        run: |
+          set -euo pipefail
+          cd "${WORKING_DIRECTORY}"
+          node --input-type=module <<'NODE'
+          import { createHash } from "node:crypto";
+          import { writeFileSync } from "node:fs";
+          import { dirname, resolve } from "node:path";
+          const unstable_readConfig = ({ config }) => JSON.parse(process.getBuiltinModule("node:fs").readFileSync(config, "utf8"));
+
+          function invariant(condition, message) {
+            if (!condition) throw new Error(message);
+          }
+          function isRecord(value) {
+            return value !== null && typeof value === "object" && !Array.isArray(value);
+          }
+          function requireEmpty(value, name) {
+            if (Array.isArray(value)) {
+              invariant(value.length === 0, `${name} are not authorized by the deploy broker`);
+            } else if (isRecord(value)) {
+              invariant(Object.keys(value).length === 0, `${name} are not authorized by the deploy broker`);
+            } else {
+              invariant(value === undefined || value === null, `${name} are not authorized by the deploy broker`);
+            }
+          }
+          function sortedRecord(value) {
+            return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)));
+          }
+          // The broker deploys a published image with exactly the attested named
+          // instance type and instance cap, which the deployment policy must name,
+          // and applies no other Container setting. Custom instance shapes, the
+          // deprecated dev and standard aliases and every other Container option
+          // fail here rather than being dropped.
+          const instanceTypes = ["lite", "basic", "standard-1", "standard-2", "standard-3", "standard-4"];
+          const containerKeys = ["name", "class_name", "image", "image_build_context", "image_vars", "instance_type", "max_instances"];
+          function containerSizing(container) {
+            for (const [key, value] of Object.entries(container)) {
+              invariant(containerKeys.includes(key) || value === undefined, `Container ${container.name} sets ${key}, which the deploy broker does not apply; it accepts only ${containerKeys.join(", ")}`);
+            }
+            const configured = container.instance_type;
+            invariant(!isRecord(configured), `Container ${container.name} uses a custom instance type, which the deploy broker does not support; use a named instance_type: ${instanceTypes.join(", ")}`);
+            const aliases = new Map([["dev", "lite"], ["standard", "standard-1"]]);
+            invariant(!aliases.has(configured), `Container ${container.name} instance_type ${configured} is deprecated; use ${aliases.get(configured)}`);
+            invariant(instanceTypes.includes(configured), `Container ${container.name} must set instance_type to one of ${instanceTypes.join(", ")}`);
+            invariant(Number.isInteger(container.max_instances) && container.max_instances >= 1 && container.max_instances <= 100, `Container ${container.name} must set max_instances to an integer from 1 to 100`);
+            return { instanceType: configured, maxInstances: container.max_instances };
+          }
+
+          const configPath = resolve(process.env.WRANGLER_CONFIG);
+          const environment = process.env.WRANGLER_ENVIRONMENT ?? "";
+          const config = unstable_readConfig(
+            { config: configPath, ...(environment === "" ? {} : { env: environment }) },
+            { hideWarnings: true },
+          );
+          const bindingName = /^[A-Z][A-Z0-9_]{0,63}$/;
+          const workerName = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+          const accountId = /^[0-9a-f]{32}$/;
+          const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+          const hostname = /^[a-z0-9.-]+$/;
+          const bucketName = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
+          const queueName = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+
+          invariant(typeof config.name === "string" && workerName.test(config.name), "Wrangler name must be an explicit valid Worker name");
+          invariant(typeof config.account_id === "string" && accountId.test(config.account_id), "Wrangler account_id must be explicit");
+          invariant(typeof config.workers_dev === "boolean", "Wrangler workers_dev must be explicit");
+          invariant(typeof config.preview_urls === "boolean", "Wrangler preview_urls must be explicit");
+          invariant(typeof config.compatibility_date === "string", "Wrangler compatibility_date must be explicit");
+          invariant(config.keep_vars !== true, "Wrangler keep_vars is incompatible with exact policy bindings");
+
+          for (const [name, value] of Object.entries({
+            "mTLS bindings": config.mtls_certificates,
+            "Secrets Store bindings": config.secrets_store_secrets,
+            "connect bindings": config.connect,
+            "tail consumers": config.tail_consumers,
+            "unsafe configuration": config.unsafe,
+          })) requireEmpty(value, name);
+          for (const [name, value] of Object.entries({
+            "Workers Site": config.site,
+          })) invariant(value === undefined || value === null, `${name} is not authorized by the deploy broker`);
+
+          // Every other Wrangler field must be unset, so an unsupported binding or
+          // setting fails the build instead of silently missing from the manifest.
+          const handledFields = new Set([
+            "account_id", "ai", "ai_search", "ai_search_namespaces", "analytics", "analytics_engine_datasets",
+            "artifacts", "assets", "browser", "cache", "compatibility_date", "compatibility_flags", "connect",
+            "containers", "d1_databases", "dispatch_namespaces", "durable_objects", "exports",
+            "hyperdrive", "images", "keep_vars", "kv_namespaces", "limits", "logpush", "main", "migrations",
+            "mtls_certificates", "name", "observability", "oidc_tokens", "pipelines", "placement", "preview_urls", "queues",
+            "r2_buckets", "ratelimits", "route", "routes", "secrets_store_secrets", "send_email",
+            "services", "site", "tail_consumers", "triggers", "unsafe", "vars", "vectorize",
+            "version_metadata", "vpc_services", "worker_loaders", "workers_dev", "workflows",
+          ]);
+          // Bundling, local development and Wrangler metadata. Their effect is in the
+          // attested module; the broker never uploads source maps. secrets only lists
+          // required names, and the broker keeps every secret of the live Worker.
+          const buildOnlyFields = new Set([
+            "alias", "base_dir", "build", "configPath", "define", "definedEnvironments", "dev",
+            "find_additional_modules", "jsx_factory", "jsx_fragment", "keep_names", "legacy_env",
+            "minify", "no_bundle", "node_compat", "preserve_file_names", "python_modules", "rules",
+            "secrets", "send_metrics", "targetEnvironment", "topLevelName", "tsconfig",
+            "upload_source_maps", "userConfigPath",
+          ]);
+          function isUnset(value) {
+            if (value === undefined || value === null) return true;
+            if (Array.isArray(value)) return value.length === 0;
+            return isRecord(value) && Object.values(value).every(isUnset);
+          }
+          for (const [field, value] of Object.entries(config)) {
+            if (handledFields.has(field) || buildOnlyFields.has(field)) continue;
+            invariant(isUnset(value), `Wrangler ${field} is not authorized by the deploy broker`);
+          }
+
+          // An ID-free binding asks the broker to provision a namespace. An
+          // explicit id adopts an existing namespace, which only an explicit
+          // policy naming the same ID authorizes.
+          const kv = (config.kv_namespaces ?? []).map((binding) => {
+            invariant(isRecord(binding) && Object.keys(binding).every((key) => key === "binding" || key === "id"), "KV bindings accept only a binding name and an optional existing id; preview IDs, jurisdiction, remote, and unknown options are not supported");
+            invariant(typeof binding.binding === "string" && bindingName.test(binding.binding), "KV binding name is invalid");
+            if (binding.id === undefined) return { binding: binding.binding, provisioning: "new" };
+            invariant(typeof binding.id === "string" && accountId.test(binding.id), `KV binding ${binding.binding} id must be a 32-character hexadecimal namespace ID`);
+            return { binding: binding.binding, id: binding.id };
+          }).sort((left, right) => left.binding.localeCompare(right.binding));
+          invariant(kv.length <= 10 && new Set(kv.map((binding) => binding.binding)).size === kv.length, "KV bindings must be unique and limited to ten");
+
+          let browser = [];
+          if (config.browser !== undefined && config.browser !== null) {
+            invariant(isRecord(config.browser), "Browser binding must be an object");
+            invariant(Object.keys(config.browser).every((key) => key === "binding"), "Browser binding uses unsupported options");
+            invariant(bindingName.test(config.browser.binding), "Browser binding name is invalid");
+            browser = [{ binding: config.browser.binding }];
+          }
+
+          // Restrict every provider option before mapping it into the attested
+          // manifest. Local connection strings and remote/raw overrides never
+          // become deployment inputs.
+          // Rate limits name only a namespace ID and a limit, and a Worker may
+          // need more of them than of any resource binding. Brokers whose
+          // MAX_RATE_LIMIT_BINDINGS is 20 accept them; older ones fail closed.
+          function mapBindings(values, keys, map, max = 10) {
+            invariant(Array.isArray(values), "bindings must be an array");
+            invariant(values.length <= max, max === 10 ? "at most ten bindings of each type are supported" : `at most ${max} bindings of this type are supported`);
+            return values.map((value) => {
+              invariant(isRecord(value) && Object.keys(value).every((key) => keys.includes(key)), `binding uses unsupported options; accepts only ${keys.join(", ")}`);
+              const result = map(value);
+              invariant(typeof result.binding === "string" && bindingName.test(result.binding), "invalid binding name");
+              return result;
+            }).sort((a,b) => a.binding.localeCompare(b.binding));
+          }
+          const resourceName = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+          const hyperdrive = mapBindings(config.hyperdrive ?? [], ["binding", "id"], (value) => {
+            invariant(typeof value.id === "string" && accountId.test(value.id), "Hyperdrive requires an explicit ID");
+            return { binding: value.binding, id: value.id };
+          });
+          const vectorize = mapBindings(config.vectorize ?? [], ["binding", "index_name"], (value) => {
+            invariant(typeof value.index_name === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value.index_name), "Vectorize requires an explicit index_name");
+            return { binding: value.binding, indexName: value.index_name };
+          });
+          const aiSearch = [
+            ...mapBindings(config.ai_search_namespaces ?? [], ["binding", "namespace"], (value) => {
+              invariant(typeof value.namespace === "string" && resourceName.test(value.namespace), "AI Search requires an explicit namespace");
+              return { binding: value.binding, namespace: value.namespace };
+            }),
+            ...mapBindings(config.ai_search ?? [], ["binding", "instance_name"], (value) => {
+              invariant(typeof value.instance_name === "string" && resourceName.test(value.instance_name), "AI Search requires an explicit instance_name");
+              return { binding: value.binding, instanceName: value.instance_name };
+            }),
+          ].sort((a,b) => a.binding.localeCompare(b.binding));
+          invariant(aiSearch.length <= 10, "at most ten AI Search bindings are supported");
+          const ai = mapBindings(config.ai == null ? [] : [config.ai], ["binding"], (value) => ({ binding: value.binding }));
+          const workerLoaders = mapBindings(config.worker_loaders ?? [], ["binding"], (value) => ({ binding: value.binding }));
+          const analyticsEngine = mapBindings(config.analytics_engine_datasets ?? [], ["binding", "dataset"], (value) => {
+            invariant(typeof value.dataset === "string" && /^[A-Za-z0-9_]{1,64}$/.test(value.dataset), "Analytics Engine requires an explicit dataset");
+            return { binding: value.binding, dataset: value.dataset };
+          });
+          const rateLimits = mapBindings(config.ratelimits ?? [], ["name", "namespace_id", "simple"], (value) => {
+            invariant(typeof value.namespace_id === "string" && /^[0-9]{1,20}$/.test(value.namespace_id), "rate limit requires an explicit numeric namespace_id string");
+            invariant(isRecord(value.simple) && Object.keys(value.simple).every((key) => ["limit", "period"].includes(key)), "rate limit requires simple limit and period");
+            invariant(Number.isInteger(value.simple.limit) && value.simple.limit > 0 && value.simple.limit <= 2147483647 && [10, 60].includes(value.simple.period), "invalid rate limit limit or period");
+            return { binding: value.name, namespaceId: value.namespace_id, simple: { limit: value.simple.limit, period: value.simple.period } };
+          }, 20);
+          // Analytics SQL queries the account's Analytics Engine datasets; it
+          // has no options, and remote mode never becomes a deployment input.
+          const analyticsSql = isUnset(config.analytics)
+            ? []
+            : mapBindings([config.analytics], ["binding"], (value) => ({ binding: value.binding }));
+          // Images transforms with the account's Cloudflare Images. It names no
+          // resource and has no options; remote mode never becomes an input.
+          const images = isUnset(config.images)
+            ? []
+            : mapBindings([config.images], ["binding"], (value) => ({ binding: value.binding }));
+          // A Workers VPC Service reaches one private host through a Cloudflare
+          // Tunnel, named by the lowercase UUID the Connectivity Directory
+          // assigned (any version). Remote mode never becomes an input, but
+          // `remote = true` is accepted: a VPC Service has no local simulator,
+          // so it only restates how local development already runs, and it
+          // silences Wrangler's warning when the binding is left unset. Wrangler
+          // rejects `remote = false` for a VPC Service, and so does this build.
+          const vpcServices = mapBindings(config.vpc_services ?? [], ["binding", "service_id", "remote"], (value) => {
+            invariant(typeof value.service_id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value.service_id), "VPC Service requires an explicit lowercase service_id UUID");
+            invariant(value.remote === undefined || value.remote === true, "VPC Service remote may only be true");
+            return { binding: value.binding, serviceId: value.service_id };
+          });
+          const oidcTokens = mapBindings(config.oidc_tokens ?? [], ["binding", "audience", "alg"], (value) => {
+            invariant(typeof value.audience === "string" && /^[\x21-\x7e]{1,2048}$/.test(value.audience), "OIDC tokens require a printable audience without whitespace");
+            invariant(value.alg === "RS256", "OIDC tokens require explicit RS256");
+            return { binding: value.binding, audience: value.audience, alg: value.alg };
+          });
+          if (oidcTokens.length > 0) {
+            invariant(process.env.DISPATCH_NAMESPACE === "" && config.preview_urls === false, "OIDC tokens require a service Worker without preview URLs");
+          }
+
+          // An Artifacts binding grants access to one Cloudflare Artifacts
+          // namespace. Remote mode and unknown options fail closed.
+          const artifactNamespace = /^[A-Za-z0-9][A-Za-z0-9._-]{1,62}$/;
+          const artifacts = mapBindings(config.artifacts ?? [], ["binding", "namespace"], (value) => {
+            invariant(typeof value.namespace === "string" && artifactNamespace.test(value.namespace), "Artifacts requires an explicit namespace");
+            return { binding: value.binding, namespace: value.namespace };
+          });
+
+          // Response caching grants no access. Only enabled is supported, as
+          // Wrangler uploads it; omit an unset table so manifests stay stable.
+          let cache;
+          if (!isUnset(config.cache)) {
+            invariant(isRecord(config.cache) && Object.keys(config.cache).every((key) => key === "enabled") && typeof config.cache.enabled === "boolean", "cache accepts only enabled = true or false");
+            invariant(process.env.DISPATCH_NAMESPACE === "", "cache is only supported for service Workers");
+            cache = { enabled: config.cache.enabled };
+          }
+
+          const resourceDeclaration = config.vars?.CLOUDFLARE_DEPLOY_BROKER_NEW_RESOURCES;
+          let resources;
+          if (resourceDeclaration !== undefined) {
+            invariant(typeof resourceDeclaration === "string", "Resource declaration must be JSON text");
+            const plan = JSON.parse(resourceDeclaration);
+            invariant(isRecord(plan) && Object.keys(plan).every(key => ["buckets", "pipelines", "queues"].includes(key)) && Array.isArray(plan.buckets) && Array.isArray(plan.pipelines) && (plan.queues === undefined || Array.isArray(plan.queues)), "Invalid resource plan");
+            resources = {
+              buckets: plan.buckets.map(b => {
+                invariant(isRecord(b) && Object.keys(b).every(key => ["binding", "name"].includes(key)), "Invalid bucket declaration");
+                return { binding: b.binding, name: b.name };
+              }),
+              pipelines: plan.pipelines.map(p => {
+                invariant(isRecord(p) && Object.keys(p).every(key => ["name", "stream", "sink", "bucketBinding", "path", "compression", "intervalSeconds", "fileSizeBytes"].includes(key)), "Invalid Pipeline declaration");
+                return { name: p.name, stream: p.stream, sink: p.sink, bucketBinding: p.bucketBinding,
+                  path: p.path, compression: p.compression, intervalSeconds: p.intervalSeconds, fileSizeBytes: p.fileSizeBytes };
+              }),
+              // Emitted only when declared, so earlier plans keep their attested bytes.
+              ...(plan.queues === undefined ? {} : {
+                queues: plan.queues.map(q => {
+                  invariant(isRecord(q) && Object.keys(q).every(key => ["name"].includes(key)), "Invalid Queue declaration; Queues accept only a name");
+                  return { name: q.name };
+                }),
+              }),
+            };
+          }
+          // Wrangler uploads a string var as plain text and any other var as
+          // a JSON binding, which the Worker reads parsed. The manifest keeps
+          // each JSON value as canonical JSON text: object keys sorted by code
+          // unit at every depth, so equal values always attest the same bytes.
+          function canonicalJson(value, name, depth = 0) {
+            invariant(depth <= 32, `JSON binding ${name} is nested too deeply`);
+            if (value === null || typeof value === "boolean") return JSON.stringify(value);
+            if (typeof value === "string") return JSON.stringify(value);
+            if (typeof value === "number") {
+              invariant(Number.isFinite(value), `JSON binding ${name} must hold only finite numbers`);
+              return JSON.stringify(value);
+            }
+            if (Array.isArray(value)) {
+              return `[${value.map((item) => canonicalJson(item, name, depth + 1)).join(",")}]`;
+            }
+            invariant(isRecord(value) && [Object.prototype, null].includes(Object.getPrototypeOf(value)), `JSON binding ${name} must hold only JSON values`);
+            const entries = Object.entries(value).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+            return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item, name, depth + 1)}`).join(",")}}`;
+          }
+          const plainText = {};
+          const json = {};
+          for (const [name, value] of Object.entries(config.vars ?? {})) {
+            if (name === "CLOUDFLARE_DEPLOY_BROKER_NEW_RESOURCES") continue;
+            invariant(bindingName.test(name), `invalid variable binding name: ${name}`);
+            if (typeof value === "string") {
+              invariant(value.length <= 4096, `plaintext binding ${name} exceeds 4096 characters`);
+              plainText[name] = value;
+              continue;
+            }
+            // The broker reads its own settings only as plain text.
+            invariant(!name.startsWith("CLOUDFLARE_DEPLOY_BROKER_"), `${name} must be a string`);
+            const text = canonicalJson(value, name);
+            invariant(text.length <= 4096, `JSON binding ${name} exceeds 4096 characters`);
+            json[name] = text;
+          }
+
+          const sqliteIdentifier = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+          const d1 = (config.d1_databases ?? []).map((binding) => {
+            invariant(isRecord(binding) && bindingName.test(binding.binding), "invalid D1 binding name");
+            if (binding.database_id === undefined) {
+              // ID-free form: the broker provisions and records the database. Only the
+              // binding and its optional migration target may be declared.
+              invariant(Object.keys(binding).every((key) => ["binding", "migrations_dir", "migrations_table"].includes(key)), `ID-free D1 binding ${binding.binding} accepts only binding, migrations_dir, and migrations_table; database names, existing IDs, preview IDs, remote, and unknown options are not supported`);
+              if (binding.migrations_dir === undefined) {
+                invariant(binding.migrations_table === undefined, `D1 binding ${binding.binding} migrations_table requires migrations_dir`);
+                return { binding: binding.binding, provisioning: "new" };
+              }
+              invariant(typeof binding.migrations_dir === "string" && binding.migrations_dir !== "", `D1 binding ${binding.binding} migrations_dir must be a directory`);
+              const table = binding.migrations_table ?? "d1_migrations";
+              invariant(sqliteIdentifier.test(table), `D1 binding ${binding.binding} migrations_table is invalid`);
+              return { binding: binding.binding, provisioning: "new", migrations: { table } };
+            }
+            // Migrations for an existing database are applied to the binding the
+            // deployment policy names, so migrations_dir is allowed here.
+            invariant(Object.keys(binding).every((key) => ["binding", "database_id", "database_name", "migrations_dir", "migrations_table"].includes(key)), `D1 binding ${binding.binding} accepts only binding, database_id, database_name, migrations_dir, and migrations_table; preview IDs, remote, jurisdiction, and unknown options are not supported`);
+            invariant(typeof binding.database_id === "string" && uuid.test(binding.database_id), `D1 binding ${binding.binding} must have an explicit database_id`);
+            return { binding: binding.binding, databaseId: binding.database_id };
+          }).sort((left, right) => left.binding.localeCompare(right.binding));
+          invariant(d1.length <= 10, "D1 bindings are limited to ten");
+
+          // Explicit R2 bindings reference existing account buckets, so every entry
+          // must match an authorized deployment policy exactly. Each jurisdiction
+          // holds its own bucket names, so a jurisdiction is part of the bucket's
+          // identity. It is emitted only when set: the default jurisdiction has
+          // one spelling, and bindings without one keep their attested bytes.
+          const r2Jurisdictions = ["eu", "fedramp", "fedramp-high", "us"];
+          const managedBucketBindings = new Set((resources?.buckets ?? []).map((bucket) => bucket.binding));
+          const r2 = (config.r2_buckets ?? []).map((binding) => {
+            invariant(isRecord(binding) && bindingName.test(binding.binding), "invalid R2 binding name");
+            invariant(Object.keys(binding).every((key) => ["binding", "bucket_name", "jurisdiction"].includes(key)), `R2 binding ${binding.binding} accepts only binding, bucket_name, and jurisdiction; preview buckets, remote, and unknown options are not supported`);
+            invariant(typeof binding.bucket_name === "string" && bucketName.test(binding.bucket_name), `R2 binding ${binding.binding} must name an explicit existing bucket`);
+            if (binding.jurisdiction === undefined) return { binding: binding.binding, bucketName: binding.bucket_name };
+            invariant(r2Jurisdictions.includes(binding.jurisdiction), `R2 binding ${binding.binding} jurisdiction must be one of ${r2Jurisdictions.join(", ")}; omit it for the default jurisdiction`);
+            // The broker creates a declared new bucket in the default jurisdiction.
+            invariant(!managedBucketBindings.has(binding.binding), `R2 binding ${binding.binding} names a new broker-managed bucket, which is created without a jurisdiction; remove jurisdiction`);
+            return { binding: binding.binding, bucketName: binding.bucket_name, jurisdiction: binding.jurisdiction };
+          }).sort((left, right) => left.binding.localeCompare(right.binding));
+          invariant(r2.length <= 10, "R2 bindings are limited to ten");
+
+          const pipelines = (config.pipelines ?? []).map((binding) => {
+            invariant(isRecord(binding) && bindingName.test(binding.binding), "invalid Pipeline binding name");
+            invariant(Object.keys(binding).every((key) => ["binding", "stream"].includes(key)), `Pipeline binding ${binding.binding} accepts only binding and stream; legacy pipeline names, remote mode, and unknown options are not supported`);
+            invariant(typeof binding.stream === "string" && /^[0-9a-f]{32}$/.test(binding.stream), `Pipeline binding ${binding.binding} must name an explicit stream ID`);
+            return { binding: binding.binding, streamId: binding.stream };
+          }).sort((left, right) => left.binding.localeCompare(right.binding));
+          invariant(pipelines.length <= 10 && new Set(pipelines.map((binding) => binding.binding)).size === pipelines.length, "Pipeline bindings must be unique and limited to ten");
+
+          const queues = (config.queues?.producers ?? []).map((binding) => {
+            invariant(isRecord(binding), "Queue producer binding must be an object");
+            invariant(Object.keys(binding).every((key) => ["binding", "queue"].includes(key)), `Queue producer binding ${binding.binding ?? "<unknown>"} accepts only binding and queue; implicit queues, delivery delays, remote mode, and unknown options are not supported`);
+            invariant(typeof binding.binding === "string" && bindingName.test(binding.binding), "invalid Queue producer binding name");
+            invariant(typeof binding.queue === "string" && queueName.test(binding.queue), `Queue producer binding ${binding.binding} must name an explicit existing Queue`);
+            return { binding: binding.binding, queueName: binding.queue };
+          }).sort((left, right) => left.binding.localeCompare(right.binding));
+          invariant(queues.length <= 10 && new Set(queues.map((binding) => binding.binding)).size === queues.length, "Queue producer bindings must be unique and limited to ten");
+
+          const queueConsumers = (config.queues?.consumers ?? []).map((consumer) => {
+            invariant(isRecord(consumer), "Queue consumer must be an object");
+            invariant(Object.keys(consumer).every((key) => ["queue", "type", "max_batch_size", "max_batch_timeout", "max_retries", "dead_letter_queue", "max_concurrency", "retry_delay"].includes(key)), `Queue consumer ${consumer.queue ?? "<unknown>"} uses unsupported options`);
+            invariant(typeof consumer.queue === "string" && queueName.test(consumer.queue), "Queue consumer must name an explicit existing Queue");
+            invariant(consumer.type === undefined || consumer.type === "worker", `Queue consumer ${consumer.queue} must have type worker`);
+            const maxBatchSize = consumer.max_batch_size ?? 10;
+            const maxBatchTimeout = consumer.max_batch_timeout ?? 5;
+            const maxRetries = consumer.max_retries ?? 3;
+            const deadLetterQueue = consumer.dead_letter_queue ?? null;
+            const maxConcurrency = consumer.max_concurrency ?? null;
+            const retryDelay = consumer.retry_delay ?? 0;
+            invariant(Number.isInteger(maxBatchSize) && maxBatchSize >= 1 && maxBatchSize <= 100, `Queue consumer ${consumer.queue} max_batch_size must be an integer from 1 to 100`);
+            invariant(Number.isInteger(maxBatchTimeout) && maxBatchTimeout >= 0 && maxBatchTimeout <= 60, `Queue consumer ${consumer.queue} max_batch_timeout must be an integer from 0 to 60`);
+            invariant(Number.isInteger(maxRetries) && maxRetries >= 0 && maxRetries <= 100, `Queue consumer ${consumer.queue} max_retries must be an integer from 0 to 100`);
+            invariant(deadLetterQueue === null || (typeof deadLetterQueue === "string" && queueName.test(deadLetterQueue)), `Queue consumer ${consumer.queue} dead_letter_queue is invalid`);
+            invariant(maxConcurrency === null || (Number.isInteger(maxConcurrency) && maxConcurrency >= 1 && maxConcurrency <= 250), `Queue consumer ${consumer.queue} max_concurrency must be null or an integer from 1 to 250`);
+            invariant(Number.isInteger(retryDelay) && retryDelay >= 0 && retryDelay <= 43_200, `Queue consumer ${consumer.queue} retry_delay must be an integer from 0 to 43200`);
+            return { queueName: consumer.queue, maxBatchSize, maxBatchTimeout, maxRetries, deadLetterQueue, maxConcurrency, retryDelay };
+          }).sort((left, right) => left.queueName.localeCompare(right.queueName));
+          invariant(queueConsumers.length <= 10 && new Set(queueConsumers.map((consumer) => consumer.queueName)).size === queueConsumers.length, "Queue consumers must target unique Queues and are limited to ten");
+
+          // The broker applies one migration set to one database: an ID-free binding's
+          // own, or the existing database the deployment policy names. Either way the
+          // attested migrations must come from that binding's migrations_dir.
+          const migrationsDirectory = process.env.D1_MIGRATIONS_DIRECTORY ?? "";
+          if (migrationsDirectory === "") {
+            // Another Worker's deployment may migrate a shared existing database, but
+            // only this one can migrate the database it owns.
+            invariant(!d1.some((binding) => binding.migrations !== undefined), "ID-free D1 migrations require the d1-migrations-directory input");
+          } else {
+            const migratingD1 = (config.d1_databases ?? []).filter((binding) => binding.migrations_dir !== undefined);
+            invariant(migratingD1.length === 1, "d1-migrations-directory requires exactly one D1 binding with migrations_dir");
+            const [migrating] = migratingD1;
+            invariant(typeof migrating.migrations_dir === "string" && migrating.migrations_dir !== "", `D1 binding ${migrating.binding} migrations_dir must be a directory`);
+            invariant(resolve(dirname(configPath), migrating.migrations_dir) === resolve(migrationsDirectory), `d1-migrations-directory must be the migrations_dir of D1 binding ${migrating.binding}`);
+          }
+
+          const entrypointName = /^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/;
+          const services = (config.services ?? []).map((binding) => {
+            invariant(isRecord(binding), "service binding must be an object");
+            invariant(Object.keys(binding).every((key) => ["binding", "service", "entrypoint"].includes(key)), `service binding ${binding.binding ?? "<unknown>"} accepts only binding, service, and entrypoint; environment, props, and unknown options are not supported`);
+            invariant(bindingName.test(binding.binding), "invalid service binding name");
+            invariant(typeof binding.service === "string" && workerName.test(binding.service), `service binding ${binding.binding} must target an explicit Worker`);
+            invariant(binding.entrypoint === undefined || (typeof binding.entrypoint === "string" && entrypointName.test(binding.entrypoint)), `service binding ${binding.binding} must name a valid WorkerEntrypoint export`);
+            return { binding: binding.binding, service: binding.service, ...(binding.entrypoint === undefined ? {} : { entrypoint: binding.entrypoint }) };
+          }).sort((left, right) => left.binding.localeCompare(right.binding));
+
+          // A sender allowlist only narrows the binding, so it is attested exactly.
+          // Destination restrictions and unknown options still fail closed.
+          const emailAddress = /^[A-Za-z0-9._%+-]{1,64}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+          const sendEmail = (config.send_email ?? []).map((binding) => {
+            invariant(isRecord(binding), "email binding must be an object");
+            invariant(Object.keys(binding).every((key) => key === "name" || key === "allowed_sender_addresses"), "email bindings accept only name and allowed_sender_addresses; destination restrictions and unknown options are not supported");
+            invariant(typeof binding.name === "string" && bindingName.test(binding.name), "invalid email binding name");
+            if (binding.allowed_sender_addresses === undefined) return { binding: binding.name };
+            const senders = binding.allowed_sender_addresses;
+            invariant(Array.isArray(senders) && senders.length >= 1 && senders.length <= 10, `email binding ${binding.name} allowed_sender_addresses must list one to ten addresses`);
+            invariant(senders.every((address) => typeof address === "string" && address.length <= 254 && emailAddress.test(address)), `email binding ${binding.name} allowed_sender_addresses must be plain addresses with a lowercase domain`);
+            invariant(new Set(senders).size === senders.length, `email binding ${binding.name} allowed_sender_addresses must be unique`);
+            return { binding: binding.name, allowedSenderAddresses: [...senders].sort() };
+          }).sort((left, right) => left.binding.localeCompare(right.binding));
+          invariant(sendEmail.length <= 10, "at most ten email bindings are supported");
+
+          const className = /^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/;
+          // Live classes this Worker exports, mapped to their storage. A
+          // legacy-kv class can only be adopted; the broker never creates one.
+          const exportedClasses = new Map();
+          const deletedClasses = [];
+          const migrations = config.migrations ?? [];
+          const exports = config.exports ?? {};
+          invariant(Array.isArray(migrations), "Durable Object migrations must be an array");
+          invariant(isRecord(exports), "Worker exports must be an object");
+          invariant(migrations.length === 0, 'Legacy Durable Object migrations are not supported: codify each live class in Wrangler exports, e.g. [exports.MyClass] with type = "durable-object" and storage = "sqlite", and remove [[migrations]]. Destructive lifecycle changes require separate authorization. D1 migrations are unaffected.');
+          for (const [name, value] of Object.entries(exports)) {
+            invariant(className.test(name), `Worker export ${name} has an invalid class name`);
+            invariant(isRecord(value), `Worker export ${name} must be an object`);
+            if (value.state === "deleted") {
+              // Attested deletion intent only; the deployment policy must also
+              // name the class and authorize durableObjectDestructiveMigration.
+              invariant(value.type === "durable-object" && Object.keys(value).every((key) => key === "type" || key === "state"), `Worker export ${name} deletion accepts only type = "durable-object" and state = "deleted"`);
+              invariant(process.env.DISPATCH_NAMESPACE === "", `Worker export ${name} deletion is only supported for service Workers`);
+              deletedClasses.push(name);
+              continue;
+            }
+            invariant(Object.keys(value).every((key) => ["type", "state", "storage"].includes(key)), `Worker export ${name} uses unsupported options`);
+            invariant(value.type === "durable-object" && (value.state === undefined || value.state === "created") && (value.storage === "sqlite" || value.storage === "legacy-kv"), `Worker export ${name} must be a live SQLite or legacy-kv Durable Object`);
+            invariant(value.storage === "sqlite" || process.env.DISPATCH_NAMESPACE === "", `Worker export ${name} legacy-kv storage is only supported for service Workers`);
+            exportedClasses.set(name, value.storage);
+          }
+          const durableObjects = (config.durable_objects?.bindings ?? []).map((binding) => {
+            invariant(isRecord(binding), "Durable Object binding must be an object");
+            invariant(Object.keys(binding).every((key) => ["name", "class_name", "script_name"].includes(key)), `Durable Object binding ${binding.name ?? "<unknown>"} uses unsupported environment or unknown options`);
+            invariant(bindingName.test(binding.name), "invalid Durable Object binding name");
+            invariant(typeof binding.class_name === "string" && className.test(binding.class_name), `Durable Object binding ${binding.name} has an invalid class`);
+            if (binding.script_name !== undefined) {
+              // Another Worker's class: an exact reference only an explicit
+              // policy authorizes. It is never exported or created here.
+              invariant(process.env.DISPATCH_NAMESPACE === "", `Durable Object binding ${binding.name} script_name is only supported for service Workers`);
+              invariant(typeof binding.script_name === "string" && workerName.test(binding.script_name) && binding.script_name !== config.name, `Durable Object binding ${binding.name} script_name must name another Worker; bind this Worker's own classes without script_name`);
+              return { binding: binding.name, className: binding.class_name, scriptName: binding.script_name };
+            }
+            invariant(exportedClasses.has(binding.class_name), `Durable Object binding ${binding.name} must reference an explicit live class in Wrangler exports`);
+            return {
+              binding: binding.name,
+              className: binding.class_name,
+              storage: exportedClasses.get(binding.class_name),
+            };
+          }).sort((left, right) => left.binding.localeCompare(right.binding));
+          // Brokers whose policy and attested configuration accept 20 Durable
+          // Object bindings take these; older ones, which accept ten, fail closed.
+          // Every live export needs a binding, so this bounds live exports too.
+          invariant(durableObjects.length <= 20, "at most 20 Durable Object bindings are supported");
+          const localDurableObjects = durableObjects.filter((binding) => binding.scriptName === undefined);
+          const boundClasses = new Set(localDurableObjects.map((binding) => binding.className));
+          invariant(process.env.DISPATCH_NAMESPACE === "" || boundClasses.size === localDurableObjects.length, "dispatch namespace Durable Object classes must be uniquely bound");
+          invariant(exportedClasses.size === boundClasses.size, "every Durable Object export class must have an exact binding");
+
+          // Workflows implemented by this Worker. External script_name bindings,
+          // limits, schedules and unknown options fail closed until supported.
+          const workflowName = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+          const workflows = (config.workflows ?? []).map((binding) => {
+            invariant(isRecord(binding), "Workflow binding must be an object");
+            invariant(Object.keys(binding).every((key) => ["binding", "name", "class_name"].includes(key)), `Workflow binding ${binding.binding ?? "<unknown>"} accepts only binding, name, and class_name; external script_name, limits, schedules, remote, and unknown options are not supported`);
+            invariant(typeof binding.binding === "string" && bindingName.test(binding.binding), "invalid Workflow binding name");
+            invariant(typeof binding.name === "string" && workflowName.test(binding.name), `Workflow binding ${binding.binding} must name a valid Workflow`);
+            invariant(typeof binding.class_name === "string" && className.test(binding.class_name), `Workflow binding ${binding.binding} has an invalid class`);
+            invariant(process.env.DISPATCH_NAMESPACE === "", `Workflow binding ${binding.binding} is only supported for service Workers`);
+            return { binding: binding.binding, name: binding.name, className: binding.class_name };
+          }).sort((left, right) => left.binding.localeCompare(right.binding));
+          invariant(workflows.length <= 10 && new Set(workflows.map((binding) => binding.name)).size === workflows.length, "Workflows must be unique and limited to ten");
+
+          const containers = (config.containers ?? []).map((container) => {
+            invariant(isRecord(container), "Container configuration must be an object");
+            invariant(typeof container.name === "string" && workerName.test(container.name), "Container configuration must have an explicit valid name");
+            invariant(typeof container.class_name === "string" && className.test(container.class_name), `Container ${container.name} has an invalid class`);
+            invariant(exportedClasses.get(container.class_name) === "sqlite", `Container ${container.name} must reference an additive SQLite Durable Object class`);
+            return { name: container.name, className: container.class_name };
+          }).sort((left, right) => left.name.localeCompare(right.name));
+          invariant(new Set(containers.map((container) => container.name)).size === containers.length, "Container application names must be unique");
+          invariant(new Set(containers.map((container) => container.className)).size === containers.length, "Container classes must be uniquely associated");
+          let containerImage;
+          if ((process.env.CONTAINER_IMAGE_REFERENCE ?? "") !== "") {
+            invariant(containers.length === 1, "Container image publishing requires exactly one Container application");
+            const match = process.env.CONTAINER_IMAGE_REFERENCE.match(/^(docker\.io\/tempoxyz\/[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?)@(sha256:[0-9a-f]{64})$/);
+            invariant(match !== null, "published Container image reference is invalid");
+            const { instanceType, maxInstances } = containerSizing(config.containers[0]);
+            invariant(match[1] === `docker.io/tempoxyz/${containers[0].name}`, "published Container repository does not match the Tempo Docker Hub namespace and application");
+            containerImage = {
+              name: containers[0].name,
+              className: containers[0].className,
+              repository: match[1],
+              digest: match[2],
+              instanceType,
+              maxInstances,
+            };
+          }
+
+          const dispatchNamespaces = (config.dispatch_namespaces ?? []).map((binding) => {
+            invariant(bindingName.test(binding.binding), "invalid dispatch namespace binding name");
+            invariant(typeof binding.namespace === "string" && workerName.test(binding.namespace), `dispatch binding ${binding.binding} must have an explicit namespace`);
+            invariant(isRecord(binding.outbound), `dispatch binding ${binding.binding} must have an outbound Worker`);
+            invariant(typeof binding.outbound.service === "string" && workerName.test(binding.outbound.service), `dispatch binding ${binding.binding} has an invalid outbound Worker`);
+            const parameters = [...(binding.outbound.parameters ?? [])].sort();
+            invariant(parameters.every((name) => typeof name === "string" && bindingName.test(name)), `dispatch binding ${binding.binding} has invalid outbound parameters`);
+            return {
+              binding: binding.binding,
+              namespace: binding.namespace,
+              outbound: { service: binding.outbound.service, parameters },
+            };
+          }).sort((left, right) => left.binding.localeCompare(right.binding));
+
+          const routes = [];
+          const patternRoutes = [];
+          for (const route of [...(config.routes ?? []), ...(config.route == null ? [] : [config.route])]) {
+            invariant(isRecord(route), "every Wrangler route must be an object");
+            if (route.custom_domain === true) {
+              invariant(Object.keys(route).every((key) => ["pattern", "custom_domain"].includes(key)), "custom domains accept only pattern and custom_domain");
+              invariant(typeof route.pattern === "string" && hostname.test(route.pattern), "Wrangler custom-domain route has an invalid hostname");
+              routes.push(route.pattern);
+            } else {
+              invariant(Object.keys(route).every((key) => ["pattern", "zone_id", "custom_domain"].includes(key)), "pattern routes require an explicit zone_id; zone_name and unknown options are unsupported");
+              invariant(route.custom_domain === undefined || route.custom_domain === false, "invalid custom_domain value");
+              invariant(typeof route.zone_id === "string" && accountId.test(route.zone_id), "pattern route requires an explicit zone_id");
+              invariant(typeof route.pattern === "string" && route.pattern.length <= 512 && /^(?:https?:\/\/)?(?:\*\.)?[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*$/.test(route.pattern), "invalid route pattern");
+              patternRoutes.push({ zoneId: route.zone_id, pattern: route.pattern });
+            }
+          }
+          routes.sort();
+          patternRoutes.sort((a,b) => a.zoneId.localeCompare(b.zoneId) || a.pattern.localeCompare(b.pattern));
+          invariant(routes.length <= 20 && patternRoutes.length <= 20, "at most twenty routes of each type are supported");
+          invariant(new Set(patternRoutes.map((route) => `${route.zoneId}:${route.pattern}`)).size === patternRoutes.length, "pattern routes must be unique");
+          const schedules = [...(config.triggers?.crons ?? [])].sort();
+
+          // Placement only chooses where the Worker runs. Smart Placement and a
+          // targeted cloud region are attested; hint, host and hostname targets
+          // fail closed rather than deploying without the configured placement.
+          let placement;
+          if (config.placement !== undefined && config.placement !== null) {
+            const configured = config.placement;
+            invariant(isRecord(configured), "placement must be a table");
+            invariant(Object.keys(configured).every((key) => ["mode", "region"].includes(key)), "placement accepts only mode = \"smart\" or a targeted region; hint, host, hostname, and unknown options are not supported by the deploy broker");
+            // The broker cannot verify that placement was removed, so off fails
+            // closed instead of leaving the earlier placement live unreported.
+            invariant(configured.mode !== "off", "placement mode = \"off\" is not supported by the deploy broker; remove placement in the Cloudflare dashboard, then remove the [placement] table");
+            if (configured.region !== undefined) {
+              invariant(configured.mode === undefined || configured.mode === "targeted", "placement region requires mode = \"targeted\" or no mode");
+              invariant(typeof configured.region === "string" && /^[a-z0-9-]{1,32}:[a-z0-9-]{1,64}$/.test(configured.region), "placement region must be provider:region, such as aws:us-east-1");
+              placement = { mode: "targeted", region: configured.region };
+            } else {
+              invariant(configured.mode === "smart", "placement mode must be smart, or targeted with a region");
+              placement = { mode: "smart" };
+            }
+          }
+
+          // A CPU time limit bounds only the Worker's own invocations, up to
+          // Cloudflare's 5-minute maximum. subrequests and unknown options fail
+          // closed rather than deploying without the configured limit.
+          let limits;
+          if (config.limits !== undefined && config.limits !== null) {
+            const configured = config.limits;
+            invariant(isRecord(configured), "limits must be a table");
+            invariant(Object.entries(configured).every(([key, value]) => key === "cpu_ms" || value === undefined), "limits accepts only cpu_ms; subrequests and unknown options are not supported by the deploy broker");
+            if (configured.cpu_ms !== undefined) {
+              invariant(Number.isInteger(configured.cpu_ms) && configured.cpu_ms >= 1 && configured.cpu_ms <= 300000, "limits cpu_ms must be an integer from 1 to 300000");
+              limits = { cpuMs: configured.cpu_ms };
+            }
+          }
+
+          const observabilityEnabled = config.observability?.enabled === true;
+          const manifest = {
+            schemaVersion: 1,
+            target: {
+              accountId: config.account_id,
+              worker: process.env.DISPATCH_NAMESPACE === ""
+                ? { kind: "service", name: config.name }
+                : {
+                    kind: "dispatch-namespace-script",
+                    name: config.name,
+                    dispatchNamespace: process.env.DISPATCH_NAMESPACE,
+                  },
+            },
+            ...(resources === undefined ? {} : { resources }),
+            ...(containerImage === undefined ? {} : { containerImage }),
+            workerConfiguration: {
+              workersDev: config.workers_dev,
+              previewUrls: config.preview_urls,
+              compatibilityDate: { exact: config.compatibility_date },
+              compatibilityFlags: { exact: [...(config.compatibility_flags ?? [])].sort() },
+              observability: {
+                enabled: observabilityEnabled,
+                logsEnabled: config.observability?.logs?.enabled ?? observabilityEnabled,
+                invocationLogs: config.observability?.logs?.invocation_logs ?? true,
+                headSamplingRate: config.observability?.head_sampling_rate ?? 1,
+                ...(config.observability?.logs?.head_sampling_rate === undefined ? {} : { logsHeadSamplingRate: config.observability.logs.head_sampling_rate }),
+                ...(config.observability?.logs?.persist === undefined ? {} : { logsPersist: config.observability.logs.persist }),
+                ...(config.observability?.logs?.destinations === undefined ? {} : { logsDestinations: [...config.observability.logs.destinations].sort() }),
+                ...(config.observability?.traces?.enabled === undefined ? {} : { tracesEnabled: config.observability.traces.enabled }),
+                ...(config.observability?.traces?.head_sampling_rate === undefined ? {} : { tracesHeadSamplingRate: config.observability.traces.head_sampling_rate }),
+                ...(config.observability?.traces?.persist === undefined ? {} : { tracesPersist: config.observability.traces.persist }),
+                ...(config.observability?.traces?.destinations === undefined ? {} : { tracesDestinations: [...config.observability.traces.destinations].sort() }),
+              },
+              logpush: config.logpush === true,
+              tailConsumers: { exact: [] },
+              tags: { exact: [] },
+              routes: { mode: "verify-only", exact: routes, ...(patternRoutes.length === 0 ? {} : { patterns: patternRoutes }) },
+              schedules: { exact: schedules },
+              ...(queueConsumers.length === 0 ? {} : { queueConsumers: { exact: queueConsumers } }),
+              ...(deletedClasses.length === 0
+                ? {}
+                : {
+                    durableObjectDeletions: deletedClasses
+                      .sort((left, right) => left.localeCompare(right))
+                      .map((name) => ({ className: name })),
+                  }),
+              ...(config.assets === undefined
+                ? {}
+                : {
+                    assets: {
+                      binding: config.assets.binding,
+                      htmlHandling: config.assets.html_handling ?? null,
+                      notFoundHandling: config.assets.not_found_handling ?? null,
+                      runWorkerFirst: config.assets.run_worker_first ?? false,
+                    },
+                  }),
+              ...(placement === undefined ? {} : { placement }),
+              ...(limits === undefined ? {} : { limits }),
+              ...(cache === undefined ? {} : { cache }),
+              bindings: {
+                plainText: { mode: "exact", values: sortedRecord(plainText) },
+                // Emitted only when declared, so string-only configurations keep their attested bytes.
+                ...(Object.keys(json).length === 0 ? {} : { json: { mode: "exact", values: sortedRecord(json) } }),
+                versionMetadata: config.version_metadata === undefined
+                  ? null
+                  : { binding: config.version_metadata.binding },
+                kv,
+                d1,
+                r2,
+                ...(pipelines.length === 0 ? {} : { pipelines }),
+                queues,
+                services,
+                dispatchNamespaces,
+                durableObjects,
+                hyperdrive,
+                vectorize,
+                aiSearch,
+                ai,
+                ...(analyticsEngine.length === 0 ? {} : { analyticsEngine }),
+                ...(analyticsSql.length === 0 ? {} : { analyticsSql }),
+                ...(sendEmail.length === 0 ? {} : { sendEmail }),
+                ...(workflows.length === 0 ? {} : { workflows }),
+                ...(images.length === 0 ? {} : { images }),
+                ...(vpcServices.length === 0 ? {} : { vpcServices }),
+                ...(oidcTokens.length === 0 ? {} : { oidcTokens }),
+                ...(artifacts.length === 0 ? {} : { artifacts }),
+                browser,
+                containers,
+                workerLoaders,
+                rateLimits,
+                secrets: [],
+              },
+            },
+          };
+          const names = [
+            ...Object.keys(plainText),
+            ...Object.keys(json),
+            ...(config.version_metadata === undefined ? [] : [config.version_metadata.binding]),
+            ...(config.assets === undefined ? [] : [config.assets.binding]),
+            ...[kv, d1, r2, pipelines, queues, services, dispatchNamespaces, durableObjects, sendEmail, workflows, browser, hyperdrive, vectorize, aiSearch, ai, workerLoaders, analyticsEngine, analyticsSql, images, vpcServices, oidcTokens, artifacts, rateLimits].flatMap((values) => values.map((binding) => binding.binding)),
+          ];
+          invariant(new Set(names).size === names.length, "Worker binding names must be unique across binding types");
+          const serialized = `${JSON.stringify(manifest)}\n`;
+          invariant(Buffer.byteLength(serialized) <= 131_072, "Worker configuration manifest exceeds 128 KiB");
+          const output = resolve(process.env.RUNNER_TEMP, "cloudflare-worker-artifact/worker-configuration.json");
+          writeFileSync(output, serialized, { mode: 0o644 });
+          const digest = createHash("sha256").update(serialized).digest("hex");
+          writeFileSync(process.env.GITHUB_OUTPUT, `configuration-digest=${digest}\n`, { flag: "a" });
+          NODE
+
+      - name: Attest Worker configuration
+        if: ${{ !inputs.check-only }}
+        id: attest-configuration
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: worker-configuration.json
+          subject-digest: sha256:${{ steps.prepare-configuration.outputs.configuration-digest }}
+          show-summary: false
+
+      - name: Stage and hash D1 migrations
+        if: ${{ inputs.d1-migrations-directory != '' }}
+        id: prepare-migrations
+        shell: bash
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
+          D1_MIGRATIONS_DIRECTORY: ${{ inputs.d1-migrations-directory }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { createHash } from "node:crypto";
+          import {
+            lstatSync,
+            readFileSync,
+            readdirSync,
+            writeFileSync,
+          } from "node:fs";
+          import { join, posix, resolve } from "node:path";
+
+          const root = resolve(
+            process.env.WORKING_DIRECTORY,
+            process.env.D1_MIGRATIONS_DIRECTORY,
+          );
+          const migrations = [];
+          function walk(directory, relative = "") {
+            for (const entry of readdirSync(directory, { withFileTypes: true })) {
+              const path = join(directory, entry.name);
+              const name = relative === "" ? entry.name : posix.join(relative, entry.name);
+              const stat = lstatSync(path);
+              if (stat.isSymbolicLink()) throw new Error(`migration path is a symlink: ${name}`);
+              if (stat.isDirectory()) {
+                walk(path, name);
+              } else if (stat.isFile() && name.endsWith(".sql")) {
+                if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,127})*\.sql$/.test(name) || name.length > 512) {
+                  throw new Error(`migration has an unsafe name: ${name}`);
+                }
+                const bytes = readFileSync(path);
+                if (bytes.byteLength === 0 || bytes.byteLength > 1024 * 1024) {
+                  throw new Error(`migration has an invalid size: ${name}`);
+                }
+                const sql = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+                if (sql.includes("\0")) throw new Error(`migration contains NUL: ${name}`);
+                migrations.push({ name, sql });
+              }
+            }
+          }
+          function leadingNumber(segment) {
+            return Number.parseInt(segment.split("_", 1)[0], 10);
+          }
+          function compareSegment(left, right) {
+            const leftNumber = leadingNumber(left);
+            const rightNumber = leadingNumber(right);
+            if (leftNumber !== rightNumber) {
+              if (Number.isFinite(leftNumber) && Number.isFinite(rightNumber)) return leftNumber - rightNumber;
+              if (Number.isFinite(leftNumber)) return -1;
+              if (Number.isFinite(rightNumber)) return 1;
+            }
+            return left < right ? -1 : left > right ? 1 : 0;
+          }
+          function compareName(left, right) {
+            const leftSegments = left.split("/");
+            const rightSegments = right.split("/");
+            for (let index = 0; index < Math.min(leftSegments.length, rightSegments.length); index++) {
+              const compared = compareSegment(leftSegments[index], rightSegments[index]);
+              if (compared !== 0) return compared;
+            }
+            return leftSegments.length - rightSegments.length;
+          }
+          walk(root);
+          migrations.sort((left, right) => compareName(left.name, right.name));
+          if (migrations.length === 0 || migrations.length > 1000) {
+            throw new Error("D1 migration directory must contain between 1 and 1000 .sql files");
+          }
+          const manifest = `${JSON.stringify({ schemaVersion: 1, migrations })}\n`;
+          if (Buffer.byteLength(manifest) > 2 * 1024 * 1024) {
+            throw new Error("D1 migration manifest exceeds 2 MiB: the SQL of every migration, which the broker needs to check applied history, must total under 2 MiB");
+          }
+          const output = resolve(process.env.RUNNER_TEMP, "cloudflare-worker-artifact/d1-migrations.json");
+          writeFileSync(output, manifest, { mode: 0o644 });
+          const digest = createHash("sha256").update(manifest).digest("hex");
+          writeFileSync(process.env.GITHUB_OUTPUT, `migration-digest=${digest}\n`, { flag: "a" });
+          NODE
+
+      - name: Attest D1 migration manifest
+        if: ${{ !inputs.check-only && inputs.d1-migrations-directory != '' }}
+        id: attest-migrations
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: d1-migrations.json
+          subject-digest: sha256:${{ steps.prepare-migrations.outputs.migration-digest }}
+          show-summary: false
+
+      - name: Summarize attestations
+        if: ${{ !inputs.check-only }}
+        shell: bash
+        env:
+          MODULE_ATTESTATION_ID: ${{ steps.attest.outputs.attestation-id }}
+          MODULE_ATTESTATION_URL: ${{ steps.attest.outputs.attestation-url }}
+          MODULE_DIGEST: ${{ steps.prepare.outputs.module-digest }}
+          CONFIGURATION_ATTESTATION_ID: ${{ steps.attest-configuration.outputs.attestation-id }}
+          CONFIGURATION_ATTESTATION_URL: ${{ steps.attest-configuration.outputs.attestation-url }}
+          CONFIGURATION_DIGEST: ${{ steps.prepare-configuration.outputs.configuration-digest }}
+          MIGRATION_ATTESTATION_ID: ${{ steps.attest-migrations.outputs.attestation-id }}
+          MIGRATION_ATTESTATION_URL: ${{ steps.attest-migrations.outputs.attestation-url }}
+          MIGRATION_DIGEST: ${{ steps.prepare-migrations.outputs.migration-digest }}
+          ASSET_ATTESTATION_ID: ${{ steps.attest-assets.outputs.attestation-id }}
+          ASSET_ATTESTATION_URL: ${{ steps.attest-assets.outputs.attestation-url }}
+          ASSET_DIGEST: ${{ steps.prepare-assets.outputs.assets-digest }}
+          MODULES_ATTESTATION_ID: ${{ steps.attest-modules.outputs.attestation-id }}
+          MODULES_ATTESTATION_URL: ${{ steps.attest-modules.outputs.attestation-url }}
+          MODULES_DIGEST: ${{ steps.prepare.outputs.modules-digest }}
+        run: |
+          set -euo pipefail
+          append_attestation() {
+            local id="$1"
+            local url="$2"
+            local subject="$3"
+            local digest="$4"
+            test -n "${id}"
+            test -n "${url}"
+            [[ "${digest}" =~ ^[0-9a-f]{64}$ ]]
+            printf '| [Attestation %s](%s) | <ul><li><code>%s</code> — <code>sha256:%s</code></li></ul> |\n' \
+              "${id}" "${url}" "${subject}" "${digest}"
+          }
+          {
+            echo "## Attestations"
+            echo
+            echo "| Attestation | Subject(s) |"
+            echo "| --- | --- |"
+            append_attestation \
+              "${MODULE_ATTESTATION_ID}" \
+              "${MODULE_ATTESTATION_URL}" \
+              "index.js" \
+              "${MODULE_DIGEST}"
+            append_attestation \
+              "${CONFIGURATION_ATTESTATION_ID}" \
+              "${CONFIGURATION_ATTESTATION_URL}" \
+              "worker-configuration.json" \
+              "${CONFIGURATION_DIGEST}"
+            if [[ -n "${MIGRATION_DIGEST}" ]]; then
+              append_attestation \
+                "${MIGRATION_ATTESTATION_ID}" \
+                "${MIGRATION_ATTESTATION_URL}" \
+                "d1-migrations.json" \
+                "${MIGRATION_DIGEST}"
+            fi
+            if [[ -n "${ASSET_DIGEST}" ]]; then
+              append_attestation \
+                "${ASSET_ATTESTATION_ID}" \
+                "${ASSET_ATTESTATION_URL}" \
+                "static-assets.json" \
+                "${ASSET_DIGEST}"
+            fi
+            if [[ -n "${MODULES_DIGEST:-}" ]]; then
+              append_attestation \
+                "${MODULES_ATTESTATION_ID}" \
+                "${MODULES_ATTESTATION_URL}" \
+                "worker-modules.json" \
+                "${MODULES_DIGEST}"
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Summarize check
+        if: ${{ inputs.check-only }}
+        shell: bash
+        env:
+          MODULE_DIGEST: ${{ steps.prepare.outputs.module-digest }}
+          CONFIGURATION_DIGEST: ${{ steps.prepare-configuration.outputs.configuration-digest }}
+          MIGRATION_DIGEST: ${{ steps.prepare-migrations.outputs.migration-digest }}
+          ASSET_DIGEST: ${{ steps.prepare-assets.outputs.assets-digest }}
+          MODULES_DIGEST: ${{ steps.prepare.outputs.modules-digest }}
+        run: |
+          set -euo pipefail
+          append_digest() {
+            [[ -z "$2" ]] || printf '| <code>%s</code> | <code>sha256:%s</code> |\n' "$1" "$2"
+          }
+          {
+            echo "## Checked, not attested"
+            echo
+            echo "check-only is set, so nothing was attested and no Worker artifact was uploaded."
+            echo
+            echo "| Subject | Digest |"
+            echo "| --- | --- |"
+            append_digest index.js "${MODULE_DIGEST}"
+            append_digest worker-configuration.json "${CONFIGURATION_DIGEST}"
+            append_digest d1-migrations.json "${MIGRATION_DIGEST}"
+            append_digest static-assets.json "${ASSET_DIGEST}"
+            append_digest worker-modules.json "${MODULES_DIGEST}"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Stage Sigstore bundle
+        if: ${{ !inputs.check-only }}
+        shell: bash
+        env:
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          test -f "${BUNDLE_PATH}"
+          test ! -L "${BUNDLE_PATH}"
+          install -m 0644 "${BUNDLE_PATH}" "${RUNNER_TEMP}/cloudflare-worker-artifact/provenance.sigstore.json"
+
+      - name: Stage D1 migration Sigstore bundle
+        if: ${{ !inputs.check-only && inputs.d1-migrations-directory != '' }}
+        shell: bash
+        env:
+          BUNDLE_PATH: ${{ steps.attest-migrations.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          test -f "${BUNDLE_PATH}"
+          test ! -L "${BUNDLE_PATH}"
+          install -m 0644 "${BUNDLE_PATH}" "${RUNNER_TEMP}/cloudflare-worker-artifact/d1-migrations.sigstore.json"
+
+      - name: Stage Worker configuration Sigstore bundle
+        if: ${{ !inputs.check-only }}
+        shell: bash
+        env:
+          BUNDLE_PATH: ${{ steps.attest-configuration.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          test -f "${BUNDLE_PATH}"
+          test ! -L "${BUNDLE_PATH}"
+          install -m 0644 "${BUNDLE_PATH}" "${RUNNER_TEMP}/cloudflare-worker-artifact/worker-configuration.sigstore.json"
+
+      - name: Stage additional module Sigstore bundle
+        if: ${{ !inputs.check-only && steps.prepare.outputs.modules-enabled == 'true' }}
+        shell: bash
+        env:
+          BUNDLE_PATH: ${{ steps.attest-modules.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          test -f "${BUNDLE_PATH}"
+          test ! -L "${BUNDLE_PATH}"
+          install -m 0644 "${BUNDLE_PATH}" "${RUNNER_TEMP}/cloudflare-worker-artifact/worker-modules.sigstore.json"
+
+      - name: Stage static asset Sigstore bundle
+        if: ${{ !inputs.check-only && steps.prepare-assets.outputs.assets-enabled == 'true' }}
+        shell: bash
+        env:
+          BUNDLE_PATH: ${{ steps.attest-assets.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          test -f "${BUNDLE_PATH}"
+          test ! -L "${BUNDLE_PATH}"
+          install -m 0644 "${BUNDLE_PATH}" "${RUNNER_TEMP}/cloudflare-worker-artifact/static-assets.sigstore.json"
+
+      - name: Upload attested Worker artifact
+        if: ${{ !inputs.check-only }}
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/cloudflare-worker-artifact/index.js
+            ${{ runner.temp }}/cloudflare-worker-artifact/provenance.sigstore.json
+            ${{ runner.temp }}/cloudflare-worker-artifact/worker-configuration.json
+            ${{ runner.temp }}/cloudflare-worker-artifact/worker-configuration.sigstore.json
+            ${{ runner.temp }}/cloudflare-worker-artifact/d1-migrations.json
+            ${{ runner.temp }}/cloudflare-worker-artifact/d1-migrations.sigstore.json
+            ${{ runner.temp }}/cloudflare-worker-artifact/static-assets.json
+            ${{ runner.temp }}/cloudflare-worker-artifact/static-assets.sigstore.json
+            ${{ runner.temp }}/cloudflare-worker-artifact/static-assets
+            ${{ runner.temp }}/cloudflare-worker-artifact/worker-modules.json
+            ${{ runner.temp }}/cloudflare-worker-artifact/worker-modules.sigstore.json
+            ${{ runner.temp }}/cloudflare-worker-artifact/modules
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          # Asset paths were already validated before staging. Preserve hidden
+          # assets such as .well-known files and an attested .gitkeep exactly.
+          include-hidden-files: true
+
+      # The deploying build's upload of these by-products fails when it finds no
+      # file to upload, and upload-artifact skips hidden files. A check skips
+      # the upload, so it fails the same way here.
+      - name: Check unattested build by-products
+        if: ${{ inputs.check-only && inputs.unattested-artifact-directory != '' }}
+        shell: bash
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
+          UNATTESTED_ARTIFACT_DIRECTORY: ${{ inputs.unattested-artifact-directory }}
+        run: |
+          set -euo pipefail
+          directory="${WORKING_DIRECTORY}/${UNATTESTED_ARTIFACT_DIRECTORY}"
+          if [[ ! -d "${directory}" ]] || [[ -z "$(cd "${directory}" && find -L . -type f ! -path '*/.*' -print -quit)" ]]; then
+            echo "::error::unattested-artifact-directory ${UNATTESTED_ARTIFACT_DIRECTORY} has no file to upload" >&2
+            exit 1
+          fi
+
+      # Build by-products the broker never sees, uploaded only once the attested
+      # artifact is. Nothing attests or verifies them, so a consumer must not
+      # deploy or execute them.
+      - name: Upload unattested build by-products
+        id: upload-unattested
+        if: ${{ !inputs.check-only && inputs.unattested-artifact-directory != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}-unattested-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ inputs.working-directory }}/${{ inputs.unattested-artifact-directory }}
+          if-no-files-found: error
+          retention-days: 1
