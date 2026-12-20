@@ -251,4 +251,9 @@ cfTest("fails clearly without a Build Output or with a module the broker does no
   const readme = run(CF, [STAGE_CF_STEP], { edit: (work) => fs.writeFileSync(path.join(bundle(work), "README.md"), "# notes\n") });
   assert.notEqual(readme.status, 0);
   assert.match(readme.stderr, /the cf bundle has a top-level README\.md/);
+  // The attested configuration omits secrets, so a generated binding that
+  // clashes with one would otherwise pass every check.
+  const secret = run(CF, [STAGE_CF_STEP], { edit: editWorker(config => { config.env.COUNTER = { type: "secret" }; }) });
+  assert.notEqual(secret.status, 0);
+  assert.match(secret.stderr, /Durable Object class Counter needs a binding named COUNTER, which cloudflare\.config\.ts already uses/);
 });

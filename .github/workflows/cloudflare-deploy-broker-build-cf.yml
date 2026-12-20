@@ -788,13 +788,19 @@ jobs:
           // The Worker reaches its own Durable Object classes through
           // ctx.exports, which needs no binding, but the broker deploys a
           // class only with one. Each unbound live class gets its name in
-          // upper snake case, such as RULE_CLOCK for RuleClock.
+          // upper snake case, such as RULE_CLOCK for RuleClock. The name must
+          // be free: the attested configuration omits secrets, so a clash
+          // with one would otherwise show only at deploy.
           const durableObjects = (config.durable_objects ??= {});
           durableObjects.bindings ??= [];
+          const usedNames = new Set([...Object.keys(workerConfig.env ?? {}), ...(config.assets?.binding === undefined ? [] : [config.assets.binding])]);
           for (const [className, value] of Object.entries(config.exports ?? {})) {
             if (value?.type !== "durable-object" || !(value.state === undefined || value.state === "created")) continue;
             if (durableObjects.bindings.some((binding) => binding.class_name === className && binding.script_name === undefined)) continue;
-            durableObjects.bindings.push({ name: className.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toUpperCase(), class_name: className });
+            const name = className.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toUpperCase();
+            invariant(!usedNames.has(name), `Durable Object class ${className} needs a binding named ${name}, which cloudflare.config.ts already uses; rename that binding`);
+            usedNames.add(name);
+            durableObjects.bindings.push({ name, class_name: className });
           }
           if (durableObjects.bindings.length === 0) delete config.durable_objects;
 
