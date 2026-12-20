@@ -382,7 +382,11 @@ jobs:
       - name: Test reproducible EIF verification scripts
         run: node --test testdata/reproducible-eif-verify.test.js
 
-      - name: Test Cloudflare Worker build LFS and static asset scripts
+      - name: Install the config-tool cf fixture's @cloudflare/config
+        working-directory: testdata/fixtures/cloudflare-cf
+        run: npm ci --ignore-scripts
+
+      - name: Test Cloudflare Worker build scripts
         run: node --test testdata/cloudflare-deploy-broker-build.test.js
 
       # Both scan entry points use the same zizmor and jactionlint actions.

@@ -96,6 +96,29 @@ own lifecycle scripts; run any the build needs, such as `postinstall`, from
 `build-command`. `npm ci` deletes `node_modules` before installing, so an npm
 build rejects `build-cache-paths` under `node_modules`.
 
+A project configured with `cloudflare.config.ts` and the cf CLI needs no
+Wrangler. With `config-tool: cf`, `build-command` writes the Build Output, for
+example with `vite build`, and the build reads `build-output-directory`
+(default `.cloudflare/output`) with the project's locked `@cloudflare/config`.
+It deploys the default Worker's bundle and static assets, and the checks and
+attested manifests are the same as for the equivalent Wrangler file:
+
+```yaml
+    with:
+      config-tool: cf
+      build-command: pnpm build --mode production
+      d1-migrations-directory: migrations
+      artifact-name: example-worker
+```
+
+`cloudflare.config.ts` has no field for some of what the broker needs, so the
+build adds it. Each live Durable Object class the Worker reaches through
+`ctx.exports` gets a binding in upper snake case, such as `RULE_CLOCK` for
+`RuleClock`. Static assets are bound as `ASSETS` unless the configuration
+declares an assets binding. `d1-migrations-directory` belongs to the Worker's
+one D1 binding. `config-tool: cf` does not support `wrangler-environment`,
+`dispatch-namespace` or `publish-container-image`.
+
 An email binding may restrict its senders with `allowed_sender_addresses`; the
 build attests the sorted list as `allowedSenderAddresses`, which the deployment
 policy must name exactly. Destination restrictions are rejected.

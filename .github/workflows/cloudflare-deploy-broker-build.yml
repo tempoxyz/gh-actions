@@ -63,6 +63,16 @@ on:
         required: false
         type: string
         default: ""
+      config-tool:
+        description: "How the Worker is configured and packaged: wrangler packages it with the locked Wrangler from wrangler-config; cf takes the Build Output that build-command writes from cloudflare.config.ts and reads it with the locked @cloudflare/config, without Wrangler. cf needs build-command and supports neither wrangler-environment, dispatch-namespace nor publish-container-image"
+        required: false
+        type: string
+        default: "wrangler"
+      build-output-directory:
+        description: "With config-tool cf, the Build Output directory build-command writes, relative to working-directory. The build deploys its default Worker"
+        required: false
+        type: string
+        default: ".cloudflare/output"
       wrangler-config:
         description: "Path to the Wrangler configuration, relative to working-directory"
         required: false
@@ -410,6 +420,8 @@ jobs:
           BUILD_COMMAND: ${{ inputs.build-command }}
           WORKERS_AI_STS_POLICY: ${{ inputs.workers-ai-sts-policy }}
           WORKERS_AI_STS_ACCOUNT: ${{ inputs.workers-ai-sts-account }}
+          CONFIG_TOOL: ${{ inputs.config-tool }}
+          BUILD_OUTPUT_DIRECTORY: ${{ inputs.build-output-directory }}
           WRANGLER_CONFIG: ${{ inputs.wrangler-config }}
           WRANGLER_ENVIRONMENT: ${{ inputs.wrangler-environment }}
           DISPATCH_NAMESPACE: ${{ inputs.dispatch-namespace }}
@@ -452,6 +464,19 @@ jobs:
           [[ "${D1_MIGRATIONS_DIRECTORY}" =~ ^$|${safe_path}$ ]]
           [[ "${PUBLISH_CONTAINER_IMAGE}" =~ ^(true|false)$ ]]
           [[ "${ARTIFACT_NAME}" =~ ^[a-z0-9]([a-z0-9-]{0,62})$ ]]
+          [[ "${BUILD_OUTPUT_DIRECTORY}" =~ ${safe_path} ]]
+          [[ ! "/${BUILD_OUTPUT_DIRECTORY}/" =~ /\.\./ ]]
+          if [[ "${CONFIG_TOOL}" == "cf" ]]; then
+            # The cf Build Output comes only from the application build, and
+            # these inputs are Wrangler's or need Wrangler's packaging.
+            if [[ -z "${BUILD_COMMAND}" || -n "${WRANGLER_ENVIRONMENT}" || -n "${DISPATCH_NAMESPACE}" || "${PUBLISH_CONTAINER_IMAGE}" == "true" ]]; then
+              echo "::error::config-tool cf needs build-command and supports neither wrangler-environment, dispatch-namespace nor publish-container-image" >&2
+              exit 1
+            fi
+          elif [[ "${CONFIG_TOOL}" != "wrangler" ]]; then
+            echo "::error::config-tool must be wrangler or cf" >&2
+            exit 1
+          fi
           test -d "${WORKING_DIRECTORY}"
           if [[ -z "${BUILD_COMMAND:-}" ]]; then
             test -f "${WORKING_DIRECTORY}/${WRANGLER_CONFIG}"
@@ -763,6 +788,96 @@ jobs:
           if (( ${#names[@]} > 0 )); then echo "build-environment sets ${names[*]}"; fi
           bash --noprofile --norc -eo pipefail -c "${BUILD_COMMAND}"
 
+      # With config-tool cf, the steps below read the Worker configuration this
+      # step writes from the cf Build Output, in the shape Wrangler's
+      # unstable_readConfig returns, so every check and attested manifest is
+      # the same for both tools.
+      - name: Resolve cf Worker configuration
+        if: ${{ inputs.config-tool == 'cf' }}
+        shell: bash
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
+          BUILD_OUTPUT_DIRECTORY: ${{ inputs.build-output-directory }}
+          D1_MIGRATIONS_DIRECTORY: ${{ inputs.d1-migrations-directory }}
+        run: |
+          set -euo pipefail
+          cd "${WORKING_DIRECTORY}"
+          node --input-type=module <<'NODE'
+          import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+          import { posix, resolve } from "node:path";
+          // The locked copy the project installed, as for Wrangler.
+          const {
+            BuildOutputRootConfigSchema,
+            BuildOutputWorkerConfigSchema,
+            CloudflareConfigSchema,
+            convertToWranglerConfig,
+          } = await import("@cloudflare/config");
+
+          function invariant(condition, message) {
+            if (!condition) throw new Error(message);
+          }
+          const output = resolve(process.env.BUILD_OUTPUT_DIRECTORY, "v1");
+          const worker = resolve(output, "workers/default");
+          const read = (path) => {
+            invariant(existsSync(path), `the cf Build Output has no ${path}; build-command must write it, for example with vite build`);
+            return JSON.parse(readFileSync(path, "utf8"));
+          };
+          const root = BuildOutputRootConfigSchema.parse(read(resolve(output, "config.json")));
+          const { manifest, ...workerConfig } = BuildOutputWorkerConfigSchema.parse(read(resolve(worker, "worker.config.json")));
+          const config = convertToWranglerConfig(CloudflareConfigSchema.parse({ ...root.settings, worker: workerConfig }));
+
+          // The bundle is already built; Build Worker module copies it as
+          // Wrangler's no_bundle output, so main names the entry file.
+          const mainModule = manifest?.mainModule ?? "index.js";
+          invariant(/^[A-Za-z0-9._-]+\.m?js$/.test(mainModule), `cf main module ${mainModule} must be a JavaScript file at the top of the bundle`);
+          config.main = resolve(worker, "bundle", mainModule);
+          config.no_bundle = true;
+          // A module the manifest types explicitly gets a rule for its file
+          // name; every other module follows Wrangler's default rules.
+          const ruleTypes = { esm: "ESModule", text: "Text", data: "Data", wasm: "CompiledWasm", cjs: "CommonJS" };
+          const rules = [];
+          for (const [name, { type }] of Object.entries(manifest?.modules ?? {})) {
+            if (type === "sourcemap" || name === mainModule) continue;
+            invariant(ruleTypes[type] !== undefined, `cf module ${name} has type ${type}, which the deploy broker does not upload`);
+            rules.push({ type: ruleTypes[type], globs: [`**/${posix.basename(name)}`], fallthrough: true });
+          }
+          if (rules.length > 0) config.rules = rules;
+
+          // Static assets sit next to the bundle. cf binds them only when the
+          // configuration declares a binding; the broker needs one either way.
+          const assets = resolve(worker, "assets");
+          if (existsSync(assets)) {
+            config.assets = { ...config.assets, directory: assets, binding: config.assets?.binding ?? "ASSETS" };
+          }
+
+          // The Worker reaches its own Durable Object classes through
+          // ctx.exports, which needs no binding, but the broker deploys a
+          // class only with one. Each unbound live class gets its name in
+          // upper snake case, such as RULE_CLOCK for RuleClock.
+          const durableObjects = (config.durable_objects ??= {});
+          durableObjects.bindings ??= [];
+          for (const [className, value] of Object.entries(config.exports ?? {})) {
+            if (value?.type !== "durable-object" || !(value.state === undefined || value.state === "created")) continue;
+            if (durableObjects.bindings.some((binding) => binding.class_name === className && binding.script_name === undefined)) continue;
+            durableObjects.bindings.push({ name: className.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toUpperCase(), class_name: className });
+          }
+          if (durableObjects.bindings.length === 0) delete config.durable_objects;
+
+          // cloudflare.config.ts has no field for D1 migrations, so they belong
+          // to the one D1 binding.
+          const migrations = process.env.D1_MIGRATIONS_DIRECTORY ?? "";
+          if (migrations !== "") {
+            const databases = config.d1_databases ?? [];
+            invariant(databases.length === 1, "with config-tool cf, d1-migrations-directory needs exactly one D1 binding");
+            databases[0].migrations_dir = resolve(migrations);
+          }
+
+          const path = resolve(process.env.RUNNER_TEMP, "cloudflare-worker-config/wrangler.json");
+          mkdirSync(resolve(path, ".."), { recursive: true });
+          writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o644 });
+          console.log(`Resolved ${config.name} from the cf Build Output in ${process.env.BUILD_OUTPUT_DIRECTORY}`);
+          NODE
+
       # The token is requested here, after build-command, so the long part of a
       # build doesn't count against its 60 minutes, and the image step gives
       # docker buildx build --push 55 of them. The action's post step revokes
@@ -899,6 +1014,8 @@ jobs:
         shell: bash
         env:
           WORKING_DIRECTORY: ${{ inputs.working-directory }}
+          CONFIG_TOOL: ${{ inputs.config-tool }}
+          BUILD_OUTPUT_DIRECTORY: ${{ inputs.build-output-directory }}
           WRANGLER_CONFIG: ${{ inputs.wrangler-config }}
           WRANGLER_ENVIRONMENT: ${{ inputs.wrangler-environment }}
           DISPATCH_NAMESPACE: ${{ inputs.dispatch-namespace }}
@@ -907,6 +1024,14 @@ jobs:
           set -euo pipefail
           outdir="${RUNNER_TEMP}/cloudflare-worker-build"
           install -d "${outdir}"
+          if [[ "${CONFIG_TOOL}" == "cf" ]]; then
+            # The cf build already bundled the Worker. Its bundle is what
+            # Wrangler's no_bundle output would be; symlinks are copied as
+            # symlinks, which staging refuses.
+            cd "${WORKING_DIRECTORY}"
+            cp -R "${BUILD_OUTPUT_DIRECTORY}/v1/workers/default/bundle/." "${outdir}"
+            exit 0
+          fi
           args=(deploy --dry-run --containers-rollout=none --config "${WRANGLER_CONFIG}" --outdir "${outdir}")
           if [[ -n "${WRANGLER_ENVIRONMENT}" ]]; then
             args+=(--env "${WRANGLER_ENVIRONMENT}")
@@ -930,6 +1055,7 @@ jobs:
         shell: bash
         env:
           WORKING_DIRECTORY: ${{ inputs.working-directory }}
+          CONFIG_TOOL: ${{ inputs.config-tool }}
           WRANGLER_CONFIG: ${{ inputs.wrangler-config }}
           WRANGLER_ENVIRONMENT: ${{ inputs.wrangler-environment }}
         run: |
@@ -952,7 +1078,10 @@ jobs:
           const codeUnit = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
           let config;
           async function wranglerConfig() {
-            if (config === undefined) {
+            if (config === undefined && process.env.CONFIG_TOOL === "cf") {
+              // Written by Resolve cf Worker configuration.
+              config = JSON.parse(readFileSync(resolve(process.env.RUNNER_TEMP, "cloudflare-worker-config/wrangler.json"), "utf8"));
+            } else if (config === undefined) {
               const { unstable_readConfig } = await import("wrangler");
               const environment = process.env.WRANGLER_ENVIRONMENT ?? "";
               config = unstable_readConfig(
@@ -1105,6 +1234,7 @@ jobs:
         shell: bash
         env:
           WORKING_DIRECTORY: ${{ inputs.working-directory }}
+          CONFIG_TOOL: ${{ inputs.config-tool }}
           WRANGLER_CONFIG: ${{ inputs.wrangler-config }}
           WRANGLER_ENVIRONMENT: ${{ inputs.wrangler-environment }}
         run: |
@@ -1122,15 +1252,20 @@ jobs:
             writeFileSync,
           } from "node:fs";
           import { dirname, extname, join, posix, relative, resolve } from "node:path";
-          import { unstable_readConfig } from "wrangler";
 
           const output = process.env.GITHUB_OUTPUT;
-          const configPath = resolve(process.env.WRANGLER_CONFIG);
+          // With config-tool cf, Resolve cf Worker configuration wrote it.
+          const cf = process.env.CONFIG_TOOL === "cf";
+          const configPath = cf
+            ? resolve(process.env.RUNNER_TEMP, "cloudflare-worker-config/wrangler.json")
+            : resolve(process.env.WRANGLER_CONFIG);
           const environment = process.env.WRANGLER_ENVIRONMENT ?? "";
-          const config = unstable_readConfig(
-            { config: configPath, ...(environment === "" ? {} : { env: environment }) },
-            { hideWarnings: true },
-          );
+          const config = cf
+            ? JSON.parse(readFileSync(configPath, "utf8"))
+            : (await import("wrangler")).unstable_readConfig(
+                { config: configPath, ...(environment === "" ? {} : { env: environment }) },
+                { hideWarnings: true },
+              );
           if (config.assets === undefined) {
             writeFileSync(output, "assets-enabled=false\n", { flag: "a" });
             process.exit(0);
@@ -1276,6 +1411,7 @@ jobs:
         env:
           WORKING_DIRECTORY: ${{ inputs.working-directory }}
           D1_MIGRATIONS_DIRECTORY: ${{ inputs.d1-migrations-directory }}
+          CONFIG_TOOL: ${{ inputs.config-tool }}
           WRANGLER_CONFIG: ${{ inputs.wrangler-config }}
           WRANGLER_ENVIRONMENT: ${{ inputs.wrangler-environment }}
           DISPATCH_NAMESPACE: ${{ inputs.dispatch-namespace }}
@@ -1285,9 +1421,8 @@ jobs:
           cd "${WORKING_DIRECTORY}"
           node --input-type=module <<'NODE'
           import { createHash } from "node:crypto";
-          import { writeFileSync } from "node:fs";
+          import { readFileSync, writeFileSync } from "node:fs";
           import { dirname, resolve } from "node:path";
-          import { unstable_readConfig } from "wrangler";
 
           function invariant(condition, message) {
             if (!condition) throw new Error(message);
@@ -1327,12 +1462,18 @@ jobs:
             return { instanceType: configured, maxInstances: container.max_instances };
           }
 
-          const configPath = resolve(process.env.WRANGLER_CONFIG);
+          // With config-tool cf, Resolve cf Worker configuration wrote it.
+          const cf = process.env.CONFIG_TOOL === "cf";
+          const configPath = cf
+            ? resolve(process.env.RUNNER_TEMP, "cloudflare-worker-config/wrangler.json")
+            : resolve(process.env.WRANGLER_CONFIG);
           const environment = process.env.WRANGLER_ENVIRONMENT ?? "";
-          const config = unstable_readConfig(
-            { config: configPath, ...(environment === "" ? {} : { env: environment }) },
-            { hideWarnings: true },
-          );
+          const config = cf
+            ? JSON.parse(readFileSync(configPath, "utf8"))
+            : (await import("wrangler")).unstable_readConfig(
+                { config: configPath, ...(environment === "" ? {} : { env: environment }) },
+                { hideWarnings: true },
+              );
           const bindingName = /^[A-Z][A-Z0-9_]{0,63}$/;
           const workerName = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
           const accountId = /^[0-9a-f]{32}$/;

@@ -1,0 +1,9 @@
+{
+  "name": "cloudflare-cf-fixture",
+  "private": true,
+  "description": "A cf Build Output for the config-tool cf tests in testdata/cloudflare-deploy-broker-build.test.js",
+  "type": "module",
+  "devDependencies": {
+    "@cloudflare/config": "1.3.0"
+  }
+}

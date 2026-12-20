@@ -429,6 +429,10 @@ function validateInputs({
   TIMEOUT_MINUTES,
   PUBLISH_CONTAINER_IMAGE = "true",
   DOCKER_STS_POLICY = PUBLISH_CONTAINER_IMAGE === "true" ? "publish-prover" : undefined,
+  CONFIG_TOOL = "wrangler",
+  BUILD_COMMAND = "",
+  WRANGLER_ENVIRONMENT = "",
+  DISPATCH_NAMESPACE = "",
 }) {
   const dir = tempDir();
   fs.mkdirSync(path.join(dir, "app"));
@@ -444,10 +448,12 @@ function validateInputs({
       ...inherited,
       WORKING_DIRECTORY: "app",
       INSTALL_DIRECTORY: "app",
-      BUILD_COMMAND: "",
+      BUILD_COMMAND,
+      CONFIG_TOOL,
+      BUILD_OUTPUT_DIRECTORY: ".cloudflare/output",
       WRANGLER_CONFIG: "wrangler.toml",
-      WRANGLER_ENVIRONMENT: "",
-      DISPATCH_NAMESPACE: "",
+      WRANGLER_ENVIRONMENT,
+      DISPATCH_NAMESPACE,
       D1_MIGRATIONS_DIRECTORY: "",
       PUBLISH_CONTAINER_IMAGE,
       ...(DOCKER_STS_POLICY == null ? {} : { DOCKER_STS_POLICY }),
@@ -917,4 +923,145 @@ test("rejects malformed OIDC tokens, duplicate names, preview URLs and dispatch 
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /OIDC tokens require a service Worker without preview URLs/);
   }
+});
+
+// config-tool cf: testdata/fixtures/cloudflare-cf holds a cf Build Output, the
+// Wrangler file a project would write for the same Worker, and the locked
+// @cloudflare/config the cf steps import. test.yml installs it; a local run
+// without `npm ci --ignore-scripts` in that directory skips these tests.
+const RESOLVE_CF_STEP = "Resolve cf Worker configuration";
+const BUILD_MODULE_STEP = "Build Worker module";
+const MODULE_STEP = "Stage and hash Worker module";
+const CF_FIXTURE = path.join(__dirname, "fixtures/cloudflare-cf");
+const cfTest = fs.existsSync(path.join(CF_FIXTURE, "node_modules/@cloudflare/config")) || process.env.GITHUB_ACTIONS === "true"
+  ? test
+  : (name, fn) => test(name, { skip: "run npm ci --ignore-scripts in testdata/fixtures/cloudflare-cf" }, fn);
+
+test("config-tool defaults to wrangler and build-output-directory to .cloudflare/output", () => {
+  assert.deepEqual(input("config-tool").filter(line => !line.startsWith("description:")), [
+    "required: false", "type: string", 'default: "wrangler"',
+  ]);
+  assert.deepEqual(input("build-output-directory").filter(line => !line.startsWith("description:")), [
+    "required: false", "type: string", 'default: ".cloudflare/output"',
+  ]);
+  assert.ok(step(RESOLVE_CF_STEP).map(line => line.trim()).includes("if: ${{ inputs.config-tool == 'cf' }}"));
+});
+
+test("config-tool cf needs build-command and refuses Wrangler-only inputs", () => {
+  const cf = { TIMEOUT_MINUTES: "15", PUBLISH_CONTAINER_IMAGE: "false", CONFIG_TOOL: "cf", BUILD_COMMAND: "pnpm build" };
+  const accepted = validateInputs(cf);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  for (const refused of [
+    { BUILD_COMMAND: "" },
+    { WRANGLER_ENVIRONMENT: "production" },
+    { DISPATCH_NAMESPACE: "tenants" },
+    { PUBLISH_CONTAINER_IMAGE: "true" },
+  ]) {
+    const result = validateInputs({ ...cf, ...refused });
+    assert.notEqual(result.status, 0, JSON.stringify(refused));
+    assert.match(result.stderr, /config-tool cf needs build-command and supports neither/);
+  }
+  const unknown = validateInputs({ ...cf, CONFIG_TOOL: "cloudflare" });
+  assert.notEqual(unknown.status, 0);
+  assert.match(unknown.stderr, /config-tool must be wrangler or cf/);
+});
+
+// Copies the fixture and runs the named steps in it, in order, as the job
+// would with config-tool tool. Wrangler mode gets the stand-in for
+// unstable_readConfig; cf mode has no Wrangler at all.
+function runCfFixture(tool, names, { edit = () => {}, buildOutput = "build-output" } = {}) {
+  const dir = tempDir();
+  const work = path.join(dir, "work");
+  fs.cpSync(CF_FIXTURE, work, { recursive: true });
+  if (tool === "wrangler") {
+    const wrangler = path.join(work, "node_modules/wrangler");
+    fs.mkdirSync(wrangler, { recursive: true });
+    fs.writeFileSync(path.join(wrangler, "package.json"), JSON.stringify({ name: "wrangler", type: "module", exports: "./index.js" }));
+    fs.writeFileSync(path.join(wrangler, "index.js"),
+      'import { readFileSync } from "node:fs";\nexport const unstable_readConfig = ({ config }) => JSON.parse(readFileSync(config, "utf8"));\n');
+  }
+  edit(work);
+  const runner = path.join(dir, "runner");
+  fs.mkdirSync(path.join(runner, "cloudflare-worker-artifact"), { recursive: true });
+  const outputPath = path.join(dir, "output");
+  let result;
+  for (const name of names) {
+    result = spawnSync("bash", ["-c", script(name)], {
+      cwd: work,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        WORKING_DIRECTORY: ".",
+        CONFIG_TOOL: tool,
+        BUILD_OUTPUT_DIRECTORY: buildOutput,
+        WRANGLER_CONFIG: "wrangler.json",
+        WRANGLER_ENVIRONMENT: "",
+        DISPATCH_NAMESPACE: "",
+        D1_MIGRATIONS_DIRECTORY: "migrations",
+        CONTAINER_IMAGE_REFERENCE: "",
+        PACKAGE_MANAGER: "npm",
+        RUNNER_TEMP: runner,
+        GITHUB_OUTPUT: outputPath,
+      },
+    });
+    if (result.status !== 0) break;
+  }
+  const artifact = path.join(runner, "cloudflare-worker-artifact");
+  const files = {};
+  (function walk(directory) {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const file = path.join(directory, entry.name);
+      if (entry.isDirectory()) walk(file);
+      else files[path.relative(artifact, file)] = fs.readFileSync(file, "utf8");
+    }
+  })(artifact);
+  const output = fs.existsSync(outputPath) ? fs.readFileSync(outputPath, "utf8") : "";
+  fs.rmSync(dir, { recursive: true, force: true });
+  return { ...result, files, output };
+}
+
+cfTest("cf mode attests the same Worker configuration and static assets as the equivalent Wrangler file", () => {
+  const steps = [ASSET_STEP, CONFIGURATION_STEP];
+  const wrangler = runCfFixture("wrangler", steps);
+  assert.equal(wrangler.status, 0, wrangler.stderr);
+  const cf = runCfFixture("cf", [RESOLVE_CF_STEP, ...steps]);
+  assert.equal(cf.status, 0, cf.stderr);
+  assert.deepEqual(Object.keys(cf.files).sort(), [
+    "static-assets.json", "static-assets/index.html", "worker-configuration.json",
+  ]);
+  assert.deepEqual(cf.files, wrangler.files);
+  assert.equal(cf.output, wrangler.output);
+  // The Durable Object binding, the assets binding and the D1 migrations
+  // the cf step adds, which cloudflare.config.ts cannot express.
+  const { bindings } = JSON.parse(cf.files["worker-configuration.json"]).workerConfiguration;
+  assert.deepEqual(bindings.durableObjects.map(({ binding, className }) => [binding, className]), [["COUNTER", "Counter"]]);
+  assert.match(cf.files["worker-configuration.json"], /"binding":"ASSETS"/);
+});
+
+cfTest("cf mode stages the Build Output's bundle as the Worker module, typed by its manifest, without Wrangler", () => {
+  const result = runCfFixture("cf", [RESOLVE_CF_STEP, BUILD_MODULE_STEP, MODULE_STEP]);
+  assert.equal(result.status, 0, result.stderr);
+  const bundle = path.join(CF_FIXTURE, "build-output/v1/workers/default/bundle");
+  assert.equal(result.files["index.js"], fs.readFileSync(path.join(bundle, "index.js"), "utf8"));
+  // greeting.md matches no default rule, so only the manifest makes it Text;
+  // the source map is never uploaded.
+  const modules = JSON.parse(result.files["worker-modules.json"]).modules;
+  assert.deepEqual(modules.map(({ name, type }) => [name, type]), [["chunks/counter.js", "esm"], ["data/greeting.md", "text"]]);
+  assert.match(result.output, /^modules-enabled=true$/m);
+});
+
+cfTest("cf mode fails clearly without a Build Output or with a module the broker does not upload", () => {
+  const missing = runCfFixture("cf", [RESOLVE_CF_STEP], { buildOutput: ".cloudflare/output" });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /the cf Build Output has no .*config\.json; build-command must write it/);
+  const json = runCfFixture("cf", [RESOLVE_CF_STEP], {
+    edit: (work) => {
+      const file = path.join(work, "build-output/v1/workers/default/worker.config.json");
+      const config = JSON.parse(fs.readFileSync(file, "utf8"));
+      config.manifest.modules["data/words.json"] = { type: "json" };
+      fs.writeFileSync(file, JSON.stringify(config));
+    },
+  });
+  assert.notEqual(json.status, 0);
+  assert.match(json.stderr, /cf module data\/words\.json has type json, which the deploy broker does not upload/);
 });
