@@ -63,12 +63,12 @@ test("entrypoint rejects unknown accounts before requesting OIDC", () => {
   const result = run({ INPUT_ACCOUNT: "production" });
   const output = `${result.stdout}${result.stderr}`;
   assert.equal(result.status, 1);
-  assert.match(output, /account must be dev, prd, infra, or gtm/);
+  assert.match(output, /account must be dev, prd, infra, or slate-public/);
   assert.doesNotMatch(output, /id-token: write permission is required/);
 });
 
 test("entrypoint accepts every account alias STS serves", () => {
-  for (const account of ["dev", "prd", "infra", "gtm"]) {
+  for (const account of ["dev", "prd", "infra", "slate-public"]) {
     const result = run({ INPUT_ACCOUNT: account });
     const output = `${result.stdout}${result.stderr}`;
     assert.equal(result.status, 1);
@@ -107,7 +107,7 @@ test("post entrypoint skips cleanup when no token was minted", () => {
 });
 
 test("post entrypoint requires id-token permission for cleanup", () => {
-  for (const account of ["dev", "prd", "infra", "gtm"]) {
+  for (const account of ["dev", "prd", "infra", "slate-public"]) {
     const result = run(
       {
         STATE_token_id: "0123456789abcdef0123456789abcdef",

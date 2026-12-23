@@ -36,8 +36,8 @@ async function main() {
   const host = validateHost(input("host") || "cf-sts.tempoxyz.net");
 
   const account = input("account");
-  if (!/^(?:dev|prd|infra|gtm)$/.test(account)) {
-    throw new Error("account must be dev, prd, infra, or gtm");
+  if (!/^(?:dev|prd|infra|slate-public)$/.test(account)) {
+    throw new Error("account must be dev, prd, infra, or slate-public");
   }
 
   const policy = input("policy");
