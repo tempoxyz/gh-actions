@@ -100,9 +100,11 @@ async function main({ env = process.env, platform = process.platform, deps = {} 
     stepSecurityEndpoint(env["INPUT_STEP-SECURITY-STS-HOST"] || "ss-sts.tempoxyz.net");
     socketHost(env["INPUT_SOCKET-STS-HOST"] || "socket-sts.tempoxyz.net");
   }
+  const hardenRunner = Promise.resolve().then(() => (deps.startHardenRunner || startHardenRunner)({ env }));
+  const hardenRunnerSettled = hardenRunner.then(() => {}, () => {});
   const results = await Promise.allSettled([
-    Promise.resolve().then(() => (deps.startHardenRunner || startHardenRunner)({ env })),
-    Promise.resolve().then(() => setupAegis({ env, platform, deps })),
+    hardenRunner,
+    Promise.resolve().then(() => setupAegis({ env, platform, deps, hardenRunnerSettled })),
   ]);
   // A fatal failure in either branch must not let the action exit while the
   // other branch is still installing or recording state needed by post cleanup.
@@ -111,7 +113,7 @@ async function main({ env = process.env, platform = process.platform, deps = {} 
   if (errors.length > 1) throw new AggregateError(errors, "Secure Runner setup failed");
 }
 
-async function setupAegis({ env, platform, deps }) {
+async function setupAegis({ env, platform, deps, hardenRunnerSettled = Promise.resolve() }) {
   const {
     spawn = spawnSync,
     sleep,
@@ -204,11 +206,15 @@ async function setupAegis({ env, platform, deps }) {
     });
 
     // Register the log upload before installing, so a failed install still
-    // uploads what Aegis logged. On Linux, retire any managed installation an
-    // earlier job on this runner left behind, then arm cleanup for this one.
+    // uploads what Aegis logged. On Linux, wait for Harden Runner setup to
+    // settle before retiring an incumbent installation or installing Aegis:
+    // StepSecurity's Linux agent patches /etc/hosts synchronously during
+    // startup (before reporting Initialized), which would otherwise modify
+    // /etc/hosts after Aegis journals it and cause aegis uninstall to fail.
     await stage(STAGES.lifecycle, async () => {
       append(state, "aegis_action", env.GITHUB_ACTION || "secure-runner");
       if (platform === "linux") {
+        await hardenRunnerSettled;
         const owner = await readIdentity(JSON.parse(fs.readFileSync(config, "utf8")));
         await retireIncumbent();
         append(state, "aegis_installation_identity", owner);
