@@ -5,7 +5,14 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { Readable } = require("node:stream");
 const { pipeline } = require("node:stream/promises");
-const { assetName, expectedDigest, ghEnvironment } = require("../aegis/download.cjs");
+const {
+  RELEASE_SIGNING_PUBLIC_KEY,
+  assetName,
+  expectedDigest,
+  ghEnvironment,
+  hasChecksumSignature,
+  verifyChecksumsSignature,
+} = require("../aegis/download.cjs");
 const { runCommand } = require("./command.cjs");
 
 const ORIGIN = "https://aegis.tempoxyz.net";
@@ -75,7 +82,7 @@ async function settle(operations) {
   return results.map((result) => result.value);
 }
 
-async function downloadAssets({ version, getOidc, runnerOS, runnerArch, directory, fetcher, sleep }) {
+async function resolveReleaseMetadata({ version, getOidc, fetcher, sleep }) {
   const options = { fetcher };
   let tag = version;
   if (!tag) {
@@ -89,8 +96,11 @@ async function downloadAssets({ version, getOidc, runnerOS, runnerArch, director
   const channel = releaseChannel(tag);
   const metadataResponse = await retry(() => request(`${ORIGIN}${RELEASE_PATH}/${channel}/${encodeURIComponent(tag)}`, getOidc, options), "Aegis release lookup", sleep);
   const metadata = validateMetadata(await metadataResponse.json(), tag, channel);
-  const asset = assetName(metadata.version, runnerOS, runnerArch);
-  await settle([asset, "SHA256SUMS", "provenance.sigstore.json"].map(async (name) => {
+  return { tag, channel, metadata };
+}
+
+async function downloadAssetSet({ tag, channel, asset, verificationAsset, getOidc, directory, fetcher, sleep }) {
+  await settle([asset, "SHA256SUMS", verificationAsset].map(async (name) => {
     const url = `${ORIGIN}${RELEASE_PATH}/${channel}/${encodeURIComponent(tag)}/assets/${name}`;
     await retry(async () => {
       const response = await request(url, getOidc, { fetcher, timeout: TRANSFER_TIMEOUT_MS });
@@ -99,26 +109,39 @@ async function downloadAssets({ version, getOidc, runnerOS, runnerArch, director
     }, `Aegis release asset ${name}`, sleep);
   }));
   const artifact = path.join(directory, asset);
-  const expected = expectedDigest(fs.readFileSync(path.join(directory, "SHA256SUMS"), "utf8"), asset);
+  const sumsBytes = fs.readFileSync(path.join(directory, "SHA256SUMS"));
+  const expected = expectedDigest(sumsBytes.toString("utf8"), asset);
   const actual = crypto.createHash("sha256").update(fs.readFileSync(artifact)).digest("hex");
   assert.equal(actual, expected, `${asset} does not match SHA256SUMS`);
-  return { artifact, commit: metadata.source_commit };
+  return { artifact, sumsBytes };
 }
 
 async function downloadAndVerify({ version = "", getOidc, token, runnerOS, runnerArch, env = process.env,
-  pathEntries = [], fetcher = fetch, execute = runCommand, sleep } = {}) {
+  pathEntries = [], fetcher = fetch, execute = runCommand, sleep, publicKeyPem = RELEASE_SIGNING_PUBLIC_KEY } = {}) {
   if (version && !RELEASE_TAG.test(version)) throw new Error(`Invalid Aegis release version: ${version}`);
   if (typeof getOidc !== "function") throw new Error("Aegis release OIDC provider is missing");
   const directory = fs.mkdtempSync(path.join(env.RUNNER_TEMP || os.tmpdir(), "aegis-release-"));
+  const { tag, channel, metadata } = await resolveReleaseMetadata({ version, getOidc, fetcher, sleep });
+  const asset = assetName(metadata.version, runnerOS, runnerArch);
+
+  if (hasChecksumSignature(metadata)) {
+    const { artifact, sumsBytes } = await downloadAssetSet({
+      tag, channel, asset, verificationAsset: "SHA256SUMS.sig", getOidc, directory, fetcher, sleep,
+    });
+    const sigBase64 = fs.readFileSync(path.join(directory, "SHA256SUMS.sig"), "utf8");
+    verifyChecksumsSignature(sumsBytes, sigBase64, publicKeyPem);
+    return { package: artifact, directory };
+  }
+
   const trustedRoot = path.join(directory, "trusted_root.jsonl");
   const commandOptions = { timeout: 60_000, env: ghEnvironment(token, env, pathEntries) };
   const roots = TUF_REPOSITORIES.map((repository) => ({
     ...repository, file: path.join(directory, `${new URL(repository.url).hostname}.jsonl`),
   }));
   // Fetch current roots using gh's authenticated TUF flow, independently of
-  // release lookup and asset transfers. Never reuse a root file across jobs.
-  const [{ artifact, commit }] = await settle([
-    downloadAssets({ version, getOidc, runnerOS, runnerArch, directory, fetcher, sleep }),
+  // asset transfers. Never reuse a root file across jobs.
+  const [{ artifact }] = await settle([
+    downloadAssetSet({ tag, channel, asset, verificationAsset: "provenance.sigstore.json", getOidc, directory, fetcher, sleep }),
     ...roots.map(({ url, root, file }) => retry(async () => {
       // Truncate on every attempt so partial output cannot survive a retry.
       const output = fs.openSync(file, "w", 0o600);
@@ -140,7 +163,7 @@ async function downloadAndVerify({ version = "", getOidc, token, runnerOS, runne
     "--bundle", path.join(directory, "provenance.sigstore.json"),
     "--custom-trusted-root", trustedRoot,
     "--signer-workflow", "tempoxyz/aegis/.github/workflows/release.yml",
-    "--source-digest", commit,
+    "--source-digest", metadata.source_commit,
     "--source-ref", "refs/heads/main",
     "--deny-self-hosted-runners",
   ], { ...commandOptions, stdio: "inherit" }),

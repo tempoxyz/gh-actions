@@ -292,3 +292,72 @@ test("empty roots, checksum mismatches, and rejected provenance never return an 
     assert.equal(verifications, failure === "provenance" ? 3 : 0);
   }
 });
+
+test("verifies Ed25519 SHA256SUMS.sig without invoking gh when present", async (t) => {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  const publicKeyPem = publicKey.export({ type: "spki", format: "pem" });
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "aegis-ed25519-test-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const asset = "aegis-0.25.0-linux-amd64.deb";
+  const digest = crypto.createHash("sha256").update("artifact").digest("hex");
+  const sums = `${digest}  ${asset}\n`;
+  const sig = crypto.sign(null, Buffer.from(sums, "utf8"), privateKey).toString("base64");
+  const fetcher = async (url) => {
+    if (url.endsWith("/v0.25.0")) {
+      return Response.json({
+        tag: "v0.25.0",
+        version: "0.25.0",
+        channel: "regular",
+        prerelease: false,
+        source_commit: "b".repeat(40),
+        assets: [{ name: asset }, { name: "SHA256SUMS" }, { name: "SHA256SUMS.sig" }],
+      });
+    }
+    if (url.endsWith(`/${asset}`)) return new Response("artifact");
+    if (url.endsWith("/SHA256SUMS")) return new Response(sums);
+    if (url.endsWith("/SHA256SUMS.sig")) return new Response(`${sig}\n`);
+    return new Response("missing", { status: 404 });
+  };
+  const result = await downloadAndVerify({
+    version: "v0.25.0",
+    getOidc: async () => "assertion",
+    runnerOS: "Linux",
+    runnerArch: "X64",
+    env: { RUNNER_TEMP: directory },
+    fetcher,
+    execute: async () => { throw new Error("gh must not be called when SHA256SUMS.sig is present"); },
+    sleep: async () => {},
+    publicKeyPem,
+  });
+  assert.equal(fs.readFileSync(result.package, "utf8"), "artifact");
+
+  await assert.rejects(
+    downloadAndVerify({
+      version: "v0.25.0",
+      getOidc: async () => "assertion",
+      runnerOS: "Linux",
+      runnerArch: "X64",
+      env: { RUNNER_TEMP: directory },
+      fetcher: async (url) => url.endsWith("/SHA256SUMS.sig") ? new Response(Buffer.alloc(64).toString("base64")) : fetcher(url),
+      execute: async () => { throw new Error("gh must not be called"); },
+      sleep: async () => {},
+      publicKeyPem,
+    }),
+    /signature verification failed/,
+  );
+
+  await assert.rejects(
+    downloadAndVerify({
+      version: "v0.25.0",
+      getOidc: async () => "assertion",
+      runnerOS: "Linux",
+      runnerArch: "X64",
+      env: { RUNNER_TEMP: directory },
+      fetcher: async (url) => url.endsWith(`/${asset}`) ? new Response("tampered") : fetcher(url),
+      execute: async () => { throw new Error("gh must not be called"); },
+      sleep: async () => {},
+      publicKeyPem,
+    }),
+    /does not match SHA256SUMS/,
+  );
+});
