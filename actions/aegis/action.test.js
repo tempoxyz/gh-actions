@@ -530,7 +530,7 @@ test("downloadAndVerify verifies Ed25519 SHA256SUMS.sig without invoking gh", as
   const requests = [];
   const fetcher = async (url, options) => {
     requests.push({ url, options });
-    if (url.endsWith("/next?channel=regular")) return Response.json({ tag: "v1.2.3" });
+    if (url.endsWith("/next?channel=regular&verify=ed25519")) return Response.json({ tag: "v1.2.3" });
     if (url.endsWith("/regular/v1.2.3")) {
       return Response.json({
         tag: "v1.2.3",
@@ -608,7 +608,7 @@ test("downloadAndVerify falls back to Sigstore attestation when SHA256SUMS.sig i
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "aegis-download-unit-"));
   const calls = [];
   const fetcher = async (url) => {
-    if (url.endsWith("/next?channel=regular")) return Response.json({ tag: "v1.2.3" });
+    if (url.endsWith("/next?channel=regular&verify=ed25519")) return Response.json({ tag: "v1.2.3" });
     if (url.endsWith("/regular/v1.2.3")) {
       return Response.json({
         tag: "v1.2.3",
