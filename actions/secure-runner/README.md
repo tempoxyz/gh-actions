@@ -6,11 +6,13 @@ the first step in a job.
 
 Secure Runner is a single `node24` action. Its main entrypoint runs StepSecurity's
 OIDC/STS exchange and installation in a child process alongside Aegis's
-OIDC/STS exchange, verified download, and installation. Separate processes let
-the existing synchronous installers overlap. It waits for both setup paths to
-finish, including on failure, before returning; checkout and later job steps
-therefore cannot race setup. Aegis bootstrap may run before StepSecurity monitoring
-is active. Its post-job entrypoint overlaps independent reporting and cleanup.
+OIDC/STS exchange, verified download, and token-provider preparation. Separate
+processes let setup overlap; on Linux, Aegis waits for StepSecurity setup to
+settle before retiring an incumbent installation or running `aegis install` so
+Harden Runner's `/etc/hosts` patch finishes before Aegis journals `/etc/hosts`.
+It waits for both setup paths to finish, including on failure, before returning;
+checkout and later job steps therefore cannot race setup. Aegis bootstrap may
+run before StepSecurity monitoring is active. Its post-job entrypoint overlaps independent reporting and cleanup.
 It runs
 the same code the standalone [Harden Runner](../harden-runner), [Aegis](../aegis),
 [Step Security STS](../step-security-sts), [Socket STS](../socket-sts),

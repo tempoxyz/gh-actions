@@ -115,8 +115,54 @@ test("the OIDC client reports failures with their cause and does not cache them"
   );
 });
 
-test("main overlaps both installers and waits for both before returning", async () => {
-  const { env, config } = pipelineEnv();
+test("main overlaps Aegis preparation with Harden Runner and waits on Linux before installing Aegis", async () => {
+  const { env, config, directory } = pipelineEnv();
+  const hardenStarted = Promise.withResolvers();
+  const providerStarted = Promise.withResolvers();
+  const installStarted = Promise.withResolvers();
+  const releaseHarden = Promise.withResolvers();
+  const releaseInstall = Promise.withResolvers();
+  const events = [];
+  const { deps } = pipelineDeps({
+    startHardenRunner: async () => {
+      events.push("harden-start");
+      hardenStarted.resolve();
+      await releaseHarden.promise;
+      events.push("harden-end");
+    },
+    prepareConfig: async () => {
+      events.push("aegis-prepare");
+      providerStarted.resolve();
+      return config;
+    },
+    retireIncumbent: async () => { events.push("aegis-retire"); },
+    install: async () => {
+      events.push("aegis-install");
+      installStarted.resolve();
+      await releaseInstall.promise;
+      return { binary: "/usr/bin/aegis" };
+    },
+  });
+  let finished = false;
+  const running = mainMain({ env, platform: "linux", deps }).then(() => { finished = true; });
+  await Promise.all([hardenStarted.promise, providerStarted.promise]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    events,
+    ["harden-start", "aegis-prepare"],
+    "Aegis preparation overlaps Harden Runner, but Linux retirement and install wait for Harden Runner to finish patching /etc/hosts",
+  );
+  releaseHarden.resolve();
+  await installStarted.promise;
+  assert.equal(finished, false, "finishing StepSecurity must not advance the workflow past Aegis installation");
+  releaseInstall.resolve();
+  await running;
+  assert.deepEqual(events, ["harden-start", "aegis-prepare", "harden-end", "aegis-retire", "aegis-install"]);
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test("main overlaps both installers on non-Linux platforms and waits for both before returning", async () => {
+  const { env, config, directory } = pipelineEnv({ RUNNER_OS: "macOS", RUNNER_ARCH: "ARM64" });
   const hardenStarted = Promise.withResolvers();
   const installStarted = Promise.withResolvers();
   const releaseHarden = Promise.withResolvers();
@@ -127,11 +173,11 @@ test("main overlaps both installers and waits for both before returning", async 
     install: async () => {
       installStarted.resolve();
       await releaseInstall.promise;
-      return { binary: "/usr/bin/aegis" };
+      return { binary: "/usr/local/bin/aegis" };
     },
   });
   let finished = false;
-  const running = mainMain({ env, platform: "linux", deps }).then(() => { finished = true; });
+  const running = mainMain({ env, platform: "darwin", deps }).then(() => { finished = true; });
   await Promise.all([hardenStarted.promise, installStarted.promise]);
   assert.equal(finished, false, "Aegis reaches installation while StepSecurity is still running");
   releaseInstall.resolve();
@@ -139,6 +185,7 @@ test("main overlaps both installers and waits for both before returning", async 
   assert.equal(finished, false, "finishing Aegis must not advance the workflow past StepSecurity");
   releaseHarden.resolve();
   await running;
+  fs.rmSync(directory, { recursive: true, force: true });
 });
 
 test("a fatal setup failure waits for the other branch to finish and record cleanup state", async () => {
