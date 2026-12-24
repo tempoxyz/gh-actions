@@ -1,5 +1,13 @@
 const https = require("node:https");
 const MAX_RESPONSE_BYTES = 64 * 1024;
+const SAFE_ERROR_CODE = /^[A-Z0-9_]{1,64}$/;
+
+function errorCode(error) {
+  if (typeof error?.code === "string" && SAFE_ERROR_CODE.test(error.code)) {
+    return error.code;
+  }
+  return undefined;
+}
 
 function request(url, options = {}, body) {
   const { timeoutMs = 10_000, ...requestOptions } = options;
@@ -14,7 +22,12 @@ function request(url, options = {}, body) {
       if (error) reject(error);
       else resolve(result);
     };
-    const fail = () => finish(new Error("HTTPS request failed"));
+    const fail = (cause) => {
+      const error = new Error("HTTPS request failed");
+      const code = errorCode(cause);
+      if (code !== undefined) error.code = code;
+      finish(error);
+    };
     // A wall-clock deadline covers DNS, TLS, response headers, and stalled bodies.
     const timer = setTimeout(() => {
       finish(new Error("HTTPS request timed out"));
@@ -28,7 +41,7 @@ function request(url, options = {}, body) {
         let bytes = 0;
         response.setEncoding("utf8");
         response.on("error", fail);
-        response.on("aborted", fail);
+        response.on("aborted", () => fail());
         response.on("data", (chunk) => {
           bytes += Buffer.byteLength(chunk);
           if (bytes > MAX_RESPONSE_BYTES) {
@@ -50,8 +63,8 @@ function request(url, options = {}, body) {
       call.on("error", fail);
       if (body !== undefined) call.write(body);
       call.end();
-    } catch {
-      fail();
+    } catch (error) {
+      fail(error);
     }
   });
 }

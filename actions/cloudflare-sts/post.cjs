@@ -1,3 +1,4 @@
+const { isValidAccount } = require("./account.cjs");
 const { request } = require("./http.cjs");
 const { validateHost } = require("./host.cjs");
 const { isTransientStatus, retry } = require("./retry.cjs");
@@ -26,7 +27,7 @@ async function main() {
     throw new Error("stored Cloudflare token ID is invalid");
   }
   const account = process.env.STATE_account || "";
-  if (!/^(?:dev|prd|infra|gtm)$/.test(account)) {
+  if (!isValidAccount(account)) {
     throw new Error("stored Cloudflare account is invalid");
   }
   const identity = process.env.STATE_identity || "";

@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const { requireCallerOrg } = require("../caller-org.cjs");
+const { validateAccount } = require("./account.cjs");
 const { request } = require("./http.cjs");
 const { validateHost } = require("./host.cjs");
 const { isTransientStatus, retry } = require("./retry.cjs");
@@ -26,6 +27,21 @@ function state(name, value) {
 const RUNNER_IP_PROOF_HEADER = "x-cloudflare-sts-ip-proof";
 const RUNNER_IP_TIMEOUT_MS = 3_000;
 const RUNNER_IP_PROOF = /^[0-9a-f]{64}$/;
+const IPV4_UNAVAILABLE_CODES = new Set([
+  "EADDRNOTAVAIL",
+  "EAFNOSUPPORT",
+  "EAI_ADDRFAMILY",
+  "EAI_FAMILY",
+  "EAI_NODATA",
+  "EAI_NONAME",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENOTFOUND",
+]);
+
+function isIpv4Unavailable(error) {
+  return typeof error?.code === "string" && IPV4_UNAVAILABLE_CODES.has(error.code);
+}
 
 function parseJson(body) {
   try {
@@ -64,10 +80,7 @@ async function main() {
   requireCallerOrg("cloudflare-sts");
   const host = validateHost(input("host") || "cf-sts.tempoxyz.net");
 
-  const account = input("account");
-  if (!/^(?:dev|prd|infra|slate-public)$/.test(account)) {
-    throw new Error("account must be dev, prd, infra, or slate-public");
-  }
+  const account = validateAccount(input("account"));
 
   const policy = input("policy");
   if (
@@ -148,9 +161,12 @@ async function main() {
           headers,
         });
       } catch (error) {
-        // An IPv6-only runner can obtain an IPv6 proof but cannot reach IPv4;
-        // fall back to automatic address selection on the next attempt.
-        if (exchangeFamily === 4) exchangeFamily = undefined;
+        // An IPv6-only runner can obtain an IPv6 proof but has no IPv4 route
+        // or A-record resolution; fall back to automatic address selection
+        // only on those failures so transient errors still exchange over IPv4.
+        if (exchangeFamily === 4 && isIpv4Unavailable(error)) {
+          exchangeFamily = undefined;
+        }
         throw error;
       }
     },
