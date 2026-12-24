@@ -55,7 +55,7 @@ async function retryAsync(operation, description, options = {}) {
   let lastError;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      return await operation();
+      return await operation(attempt);
     } catch (error) {
       lastError = error;
       if (attempt === attempts || error?.retryable === false) break;
@@ -157,8 +157,8 @@ async function fetchOidcToken(env = process.env, { fetcher = fetch, audience = A
   return body.value;
 }
 
-async function serverRequest(url, getOidc, { fetcher = fetch, timeout = GH_API_TIMEOUT_MS } = {}) {
-  const token = await getOidc(AUDIENCE);
+async function serverRequest(url, getOidc, { fetcher = fetch, timeout = GH_API_TIMEOUT_MS, fresh = false } = {}) {
+  const token = await getOidc(AUDIENCE, { fresh });
   const response = await fetcher(url, {
     headers: { "x-aegis-github-oidc-jwt": token },
     redirect: "error",
@@ -192,6 +192,7 @@ async function downloadAssetFile(url, destination, getOidc, options) {
   const response = await serverRequest(url, getOidc, {
     fetcher: options.fetcher,
     timeout: RELEASE_DOWNLOAD_TIMEOUT_MS,
+    fresh: options.fresh,
   });
   if (!response.body) throw new Error(`Aegis release asset ${path.basename(destination)} has no body`);
   await pipeline(Readable.fromWeb(response.body), fs.createWriteStream(destination));
@@ -219,13 +220,13 @@ async function downloadAndVerify({
     { sleep: wait },
   ));
   let cachedOidc;
-  const oidcProvider = async (audience) => {
-    if (!cachedOidc) cachedOidc = await acquireOidc(audience);
+  const oidcProvider = async (audience, { fresh = false } = {}) => {
+    if (fresh || !cachedOidc) cachedOidc = await acquireOidc(audience);
     return cachedOidc;
   };
 
   const nextResponse = await retryAsync(
-    () => serverRequest(`${origin}${RELEASE_PATH}/next?channel=regular`, oidcProvider, { fetcher }),
+    (attempt) => serverRequest(`${origin}${RELEASE_PATH}/next?channel=regular`, oidcProvider, { fetcher, fresh: attempt > 1 }),
     "Aegis latest release lookup",
     { sleep: wait },
   );
@@ -236,7 +237,7 @@ async function downloadAndVerify({
   }
 
   const metadataResponse = await retryAsync(
-    () => serverRequest(`${origin}${RELEASE_PATH}/regular/${encodeURIComponent(tag)}`, oidcProvider, { fetcher }),
+    (attempt) => serverRequest(`${origin}${RELEASE_PATH}/regular/${encodeURIComponent(tag)}`, oidcProvider, { fetcher, fresh: attempt > 1 }),
     "Aegis release lookup",
     { sleep: wait },
   );
@@ -249,7 +250,7 @@ async function downloadAndVerify({
   const downloads = [asset, "SHA256SUMS", verificationAsset].map((name) => {
     const url = `${origin}${RELEASE_PATH}/regular/${encodeURIComponent(tag)}/assets/${encodeURIComponent(name)}`;
     return retryAsync(
-      () => downloadAssetFile(url, path.join(directory, name), oidcProvider, { fetcher }),
+      (attempt) => downloadAssetFile(url, path.join(directory, name), oidcProvider, { fetcher, fresh: attempt > 1 }),
       `Aegis release asset ${name}`,
       { sleep: wait },
     );

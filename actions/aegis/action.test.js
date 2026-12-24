@@ -561,6 +561,30 @@ test("downloadAndVerify verifies Ed25519 SHA256SUMS.sig without invoking gh", as
     assert.equal(fs.readFileSync(result.package, "utf8"), "artifact");
     assert.ok(requests.every(({ options }) => options.headers["x-aegis-github-oidc-jwt"] === "oidc-jwt"));
 
+    // A retried asset download fetches a fresh OIDC token instead of reusing a stale one.
+    let tokenCounter = 0;
+    let assetAttempts = 0;
+    const retryTokens = [];
+    await downloadAndVerify({
+      getOidc: async () => `oidc-jwt-${++tokenCounter}`,
+      runnerOS: "Linux",
+      runnerArch: "X64",
+      env: { PATH: "/usr/bin", RUNNER_TEMP: directory },
+      fetcher: async (url, options) => {
+        if (url.endsWith(`/${asset}`)) {
+          retryTokens.push(options.headers["x-aegis-github-oidc-jwt"]);
+          assetAttempts += 1;
+          if (assetAttempts === 1) return new Response("transient", { status: 503 });
+        }
+        return fetcher(url, options);
+      },
+      execute: () => { throw new Error("gh must not be called when SHA256SUMS.sig is present"); },
+      sleep: async () => {},
+      publicKeyPem,
+    });
+    assert.deepEqual(retryTokens, ["oidc-jwt-1", "oidc-jwt-2"]);
+    assert.equal(tokenCounter, 2);
+
     await assert.rejects(
       downloadAndVerify({
         getOidc: async () => "oidc-jwt",
