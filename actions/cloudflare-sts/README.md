@@ -74,6 +74,12 @@ all of the backoff, capped at 60 seconds, so many jobs don't retry in step. A
 `Retry-After` (seconds or HTTP date) is honored as the minimum wait; if it cannot
 fit in the budget, the action fails without retrying early.
 
+On dual-stack runners, the action first sends `POST /sts/runner-ip` over IPv6
+(with a 3-second timeout) using the same OIDC assertion and passes the returned
+proof in `x-cloudflare-sts-ip-proof` on an IPv4 `POST /sts/exchange` request so
+the issued token accepts both runner address families. Single-stack runners and
+endpoints without `/sts/runner-ip` fall back to automatic address selection.
+
 Before requesting OIDC, the action asks the STS whether it is serving exchanges
 with one empty `POST /status`. A paused STS answers
 `{"status":"disabled","reason":"Paused"}`; the action then emits a warning

@@ -2,6 +2,8 @@ const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
 const path = require("node:path");
 const test = require("node:test");
+const fs = require("node:fs");
+const { ACCOUNTS } = require("./account.cjs");
 const { MAX_TTL_MS, parseTtl } = require("./ttl.cjs");
 
 test("accepts friendly TTL values up to one hour", () => {
@@ -67,8 +69,15 @@ test("entrypoint rejects unknown accounts before requesting OIDC", () => {
   assert.doesNotMatch(output, /id-token: write permission is required/);
 });
 
-test("entrypoint accepts every account alias STS serves", () => {
-  for (const account of ["dev", "prd", "infra", "slate-public"]) {
+test("entrypoint accepts every account alias STS serves and matches action.yml", () => {
+  const metadata = fs.readFileSync(path.join(__dirname, "action.yml"), "utf8");
+  const expected = ["dev", "prd", "infra", "slate-public"];
+  assert.deepEqual(ACCOUNTS, expected);
+  assert.match(
+    metadata,
+    new RegExp(`Cloudflare account alias \\(${expected.slice(0, -1).join(", ")}, or ${expected[expected.length - 1]}\\)`),
+  );
+  for (const account of expected) {
     const result = run({ INPUT_ACCOUNT: account });
     const output = `${result.stdout}${result.stderr}`;
     assert.equal(result.status, 1);
@@ -148,12 +157,15 @@ async function runScript(script, {
   oidcUrl = "https://oidc.example/token",
   rateLimited = false,
   probe = { status: "enabled" },
+  runnerIp = "dual-stack",
+  exchangeErrorCode = null,
+  abortFirstExchange = false,
 }) {
-  const fs = require("node:fs");
   const vm = require("node:vm");
   const { EventEmitter } = require("node:events");
   const host = inputHost || "cf-sts.tempoxyz.net";
   const probes = script === "main.cjs" ? 1 : 0;
+  const proof = "c".repeat(64);
   const calls = [];
   const writes = [];
   const delays = [];
@@ -212,30 +224,95 @@ async function runScript(script, {
     }
     if (name === "./http.cjs" || name === "./status.cjs") return inVm(name);
     if (name !== "node:https") return require(name);
+    let exchangeAttempts = 0;
     return {
       request(url, options, callback) {
-        calls.push({ url: new URL(String(url)), options });
-        const index = calls.length;
+        const parsed = new URL(String(url));
+        calls.push({ url: parsed, options });
         const outbound = new EventEmitter();
+        outbound.destroy = () => {};
         outbound.end = () =>
           queueMicrotask(() => {
+            if (parsed.pathname === "/sts/runner-ip") {
+              if (runnerIp === "ipv4-only") {
+                outbound.emit("error", new Error("ENETUNREACH"));
+                return;
+              }
+              const response = new EventEmitter();
+              response.setEncoding = () => {};
+              response.statusCode = runnerIp === "unsupported" ? 404 : 201;
+              response.headers = {};
+              callback(response);
+              response.emit(
+                "data",
+                JSON.stringify(
+                  runnerIp === "unsupported"
+                    ? { message: "not found" }
+                    : { proof, ip_family: 6 },
+                ),
+              );
+              response.emit("end");
+              return;
+            }
+            if (
+              parsed.pathname === "/sts/exchange" &&
+              options.method === "POST"
+            ) {
+              exchangeAttempts += 1;
+              if (runnerIp === "ipv6-only" && options.family === 4) {
+                outbound.emit(
+                  "error",
+                  Object.assign(new Error("connect failed"), {
+                    code: exchangeErrorCode || "ENETUNREACH",
+                  }),
+                );
+                return;
+              }
+              if (exchangeErrorCode && exchangeAttempts === 1) {
+                outbound.emit(
+                  "error",
+                  Object.assign(new Error("transient socket error"), {
+                    code: exchangeErrorCode,
+                  }),
+                );
+                return;
+              }
+              if (abortFirstExchange && exchangeAttempts === 1) {
+                const response = new EventEmitter();
+                response.setEncoding = () => {};
+                response.statusCode = 200;
+                response.headers = {};
+                callback(response);
+                response.emit("aborted");
+                return;
+              }
+            }
             const response = new EventEmitter();
             response.setEncoding = () => {};
             response.statusCode =
-              rateLimited && index === probes + 2
+              rateLimited &&
+              parsed.pathname === "/sts/exchange" &&
+              exchangeAttempts === 1 &&
+              options.method === "POST"
                 ? 429
-                : options.method === "DELETE"
-                  ? 204
-                  : 200;
+                : rateLimited &&
+                    parsed.pathname === "/sts/exchange" &&
+                    options.method === "DELETE" &&
+                    calls.filter((c) => c.url.pathname === "/sts/exchange")
+                      .length === 1
+                  ? 429
+                  : options.method === "DELETE"
+                    ? 204
+                    : 200;
             response.headers =
               response.statusCode === 429 ? { "retry-after": "30" } : {};
             callback(response);
             response.emit(
               "data",
               JSON.stringify(
-                index <= probes
+                parsed.pathname === "/status"
                   ? probe
-                  : index === probes + 1
+                  : parsed.pathname !== "/sts/exchange"
                     ? { value: "signed-oidc-token" }
                     : {
                         token: "cloudflare-token",
@@ -264,13 +341,13 @@ async function runScript(script, {
     },
   );
   await new Promise((resolve) => setImmediate(resolve));
-  return { host, probes, calls, writes, delays, timeouts, logs, fakeProcess };
+  return { host, probes, proof, calls, writes, delays, timeouts, logs, fakeProcess };
 }
 
 test("main allows token readiness beyond ten seconds without extending OIDC or status timeouts", async () => {
   const { timeouts, fakeProcess } = await runScript("main.cjs", { inputHost: "" });
   assert.equal(fakeProcess.exitCode, undefined);
-  assert.deepEqual(timeouts, [10_000, 10_000, 60_000]);
+  assert.deepEqual(timeouts, [10_000, 10_000, 3_000, 60_000]);
 });
 
 test("post keeps ten-second timeouts for OIDC and revocation", async () => {
@@ -283,19 +360,28 @@ for (const rateLimited of [false, true]) {
   for (const script of ["main.cjs", "post.cjs"]) {
     for (const inputHost of ["", "sts.dev.example.com", "sts.example.com"]) {
       test(`${script} uses the ${inputHost || "default"} host for OIDC and STS${rateLimited ? " after a 429" : ""}`, async () => {
-        const { host, probes, calls, writes, delays, fakeProcess } = await runScript(script, { inputHost, rateLimited });
+        const { host, probes, proof, calls, writes, delays, fakeProcess } = await runScript(script, { inputHost, rateLimited });
+        const runnerIpCalls = script === "main.cjs" ? 1 : 0;
+        const exchangeIndex = probes + 1 + runnerIpCalls;
         assert.equal(fakeProcess.exitCode, undefined);
-        assert.equal(calls.length, probes + (rateLimited ? 3 : 2));
+        assert.equal(calls.length, exchangeIndex + (rateLimited ? 2 : 1));
         assert.deepEqual(delays, rateLimited ? [30_000] : []);
         if (rateLimited) {
           assert.equal(
-            calls[probes + 1].options.headers.Authorization,
+            calls[exchangeIndex].options.headers.Authorization,
             "Bearer signed-oidc-token",
           );
           assert.equal(
-            calls[probes + 2].options.headers.Authorization,
-            calls[probes + 1].options.headers.Authorization,
+            calls[exchangeIndex + 1].options.headers.Authorization,
+            calls[exchangeIndex].options.headers.Authorization,
           );
+          if (script === "main.cjs") {
+            assert.equal(calls[exchangeIndex + 1].options.family, 4);
+            assert.equal(
+              calls[exchangeIndex + 1].options.headers["x-cloudflare-sts-ip-proof"],
+              proof,
+            );
+          }
         }
         if (script === "main.cjs") {
           assert.ok(writes.includes(`host=${host}\n`));
@@ -304,12 +390,22 @@ for (const rateLimited of [false, true]) {
           assert.equal(calls[0].options.method, "POST");
           assert.equal(calls[0].options.headers["content-length"], "0");
           assert.equal(calls[0].options.headers.Authorization, undefined);
+          // Dual-stack proof arrives over IPv6 before the IPv4 exchange.
+          assert.equal(calls[probes + 1].url.href, `https://${host}/sts/runner-ip`);
+          assert.equal(calls[probes + 1].options.method, "POST");
+          assert.equal(calls[probes + 1].options.family, 6);
+          assert.equal(calls[probes + 1].options.headers["content-length"], "0");
+          assert.equal(calls[exchangeIndex].options.family, 4);
+          assert.equal(
+            calls[exchangeIndex].options.headers["x-cloudflare-sts-ip-proof"],
+            proof,
+          );
         }
         assert.equal(calls[probes].url.searchParams.get("audience"), host);
-        assert.equal(calls[probes + 1].url.origin, `https://${host}`);
-        assert.equal(calls[probes + 1].url.pathname, "/sts/exchange");
+        assert.equal(calls[exchangeIndex].url.origin, `https://${host}`);
+        assert.equal(calls[exchangeIndex].url.pathname, "/sts/exchange");
         assert.equal(
-          calls[probes + 1].options.method,
+          calls[exchangeIndex].options.method,
           script === "main.cjs" ? "POST" : "DELETE",
         );
       });
@@ -335,10 +431,61 @@ test("an inconclusive Cloudflare STS status probe never blocks the exchange", as
   for (const probe of [{ status: "draining" }, "not an object", null]) {
     const { calls, fakeProcess, logs } = await runScript("main.cjs", { inputHost: "", probe });
     assert.equal(fakeProcess.exitCode, undefined, JSON.stringify(probe));
-    assert.equal(calls.length, 3, JSON.stringify(probe));
+    assert.equal(calls.length, 4, JSON.stringify(probe));
     const notes = logs.filter((line) => !line.startsWith("::add-mask::"));
     assert.equal(notes.length, 1, JSON.stringify(probe));
     assert.match(notes[0], /^Cloudflare STS status check was inconclusive \(unrecognized response\); continuing with the exchange\.$/);
+  }
+});
+
+test("main falls back cleanly on IPv4-only runners and older STS deployments", async () => {
+  for (const runnerIp of ["ipv4-only", "unsupported"]) {
+    const { calls, fakeProcess } = await runScript("main.cjs", {
+      inputHost: "",
+      runnerIp,
+    });
+    assert.equal(fakeProcess.exitCode, undefined, runnerIp);
+    assert.equal(calls.length, 4, runnerIp);
+    assert.equal(calls[2].url.pathname, "/sts/runner-ip");
+    assert.equal(calls[2].options.family, 6);
+    assert.equal(calls[3].url.pathname, "/sts/exchange");
+    assert.equal(calls[3].options.family, undefined);
+    assert.equal(calls[3].options.headers["x-cloudflare-sts-ip-proof"], undefined);
+  }
+});
+
+test("main falls back to automatic address selection on IPv6-only runners", async () => {
+  for (const exchangeErrorCode of ["ENETUNREACH", "EHOSTUNREACH", "EADDRNOTAVAIL", "ENOTFOUND"]) {
+    const { calls, proof, fakeProcess } = await runScript("main.cjs", {
+      inputHost: "",
+      runnerIp: "ipv6-only",
+      exchangeErrorCode,
+    });
+    assert.equal(fakeProcess.exitCode, undefined, exchangeErrorCode);
+    assert.equal(calls.length, 5, exchangeErrorCode);
+    assert.equal(calls[2].url.pathname, "/sts/runner-ip");
+    assert.equal(calls[2].options.family, 6);
+    assert.equal(calls[3].url.pathname, "/sts/exchange");
+    assert.equal(calls[3].options.family, 4);
+    assert.equal(calls[4].url.pathname, "/sts/exchange");
+    assert.equal(calls[4].options.family, undefined, exchangeErrorCode);
+    assert.equal(calls[4].options.headers["x-cloudflare-sts-ip-proof"], proof);
+  }
+});
+
+test("main keeps family 4 on dual-stack retries after transient IPv4 errors", async () => {
+  for (const scenario of [{ exchangeErrorCode: "ECONNRESET" }, { exchangeErrorCode: "ETIMEDOUT" }, { abortFirstExchange: true }]) {
+    const { calls, proof, fakeProcess } = await runScript("main.cjs", {
+      inputHost: "",
+      ...scenario,
+    });
+    assert.equal(fakeProcess.exitCode, undefined, JSON.stringify(scenario));
+    assert.equal(calls.length, 5, JSON.stringify(scenario));
+    assert.equal(calls[3].url.pathname, "/sts/exchange");
+    assert.equal(calls[3].options.family, 4);
+    assert.equal(calls[4].url.pathname, "/sts/exchange");
+    assert.equal(calls[4].options.family, 4, JSON.stringify(scenario));
+    assert.equal(calls[4].options.headers["x-cloudflare-sts-ip-proof"], proof);
   }
 });
 
@@ -351,6 +498,7 @@ test("exchange and cleanup use the runner's Enterprise Server OIDC URL", async (
     assert.equal(requested.origin + requested.pathname, oidcUrl.split("?")[0]);
     assert.equal(requested.searchParams.get("api-version"), "2");
     assert.equal(requested.searchParams.get("audience"), host);
-    assert.equal(calls[probes + 1].options.headers.Authorization, "Bearer signed-oidc-token");
+    const exchangeCall = calls.find((c) => c.url.pathname === "/sts/exchange");
+    assert.equal(exchangeCall.options.headers.Authorization, "Bearer signed-oidc-token");
   }
 });

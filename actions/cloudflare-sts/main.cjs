@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const { requireCallerOrg } = require("../caller-org.cjs");
+const { validateAccount } = require("./account.cjs");
 const { request } = require("./http.cjs");
 const { validateHost } = require("./host.cjs");
 const { isTransientStatus, retry } = require("./retry.cjs");
@@ -23,6 +24,25 @@ function state(name, value) {
   fs.appendFileSync(process.env.GITHUB_STATE, `${name}=${value}\n`);
 }
 
+const RUNNER_IP_PROOF_HEADER = "x-cloudflare-sts-ip-proof";
+const RUNNER_IP_TIMEOUT_MS = 3_000;
+const RUNNER_IP_PROOF = /^[0-9a-f]{64}$/;
+const IPV4_UNAVAILABLE_CODES = new Set([
+  "EADDRNOTAVAIL",
+  "EAFNOSUPPORT",
+  "EAI_ADDRFAMILY",
+  "EAI_FAMILY",
+  "EAI_NODATA",
+  "EAI_NONAME",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENOTFOUND",
+]);
+
+function isIpv4Unavailable(error) {
+  return typeof error?.code === "string" && IPV4_UNAVAILABLE_CODES.has(error.code);
+}
+
 function parseJson(body) {
   try {
     return JSON.parse(body);
@@ -31,14 +51,36 @@ function parseJson(body) {
   }
 }
 
+// On dual-stack runners, register the runner's IPv6 address before exchanging
+// over IPv4 so the issued token accepts both runner address families. Single-
+// stack runners and older STS deployments fall back without failing the step.
+async function fetchIpv6Proof(host, oidc) {
+  const runnerIpUrl = new URL(`https://${host}/sts/runner-ip`);
+  try {
+    const response = await request(runnerIpUrl, {
+      method: "POST",
+      family: 6,
+      timeoutMs: RUNNER_IP_TIMEOUT_MS,
+      headers: {
+        Authorization: `Bearer ${oidc}`,
+        "content-length": "0",
+      },
+    });
+    if (response.status < 200 || response.status >= 300) return null;
+    const body = parseJson(response.body);
+    return typeof body.proof === "string" && RUNNER_IP_PROOF.test(body.proof)
+      ? body.proof
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 async function main() {
   requireCallerOrg("cloudflare-sts");
   const host = validateHost(input("host") || "cf-sts.tempoxyz.net");
 
-  const account = input("account");
-  if (!/^(?:dev|prd|infra|slate-public)$/.test(account)) {
-    throw new Error("account must be dev, prd, infra, or slate-public");
-  }
+  const account = validateAccount(input("account"));
 
   const policy = input("policy");
   if (
@@ -98,17 +140,36 @@ async function main() {
     throw new Error("GitHub OIDC response did not contain a valid token");
   }
 
+  const ipv6Proof = await fetchIpv6Proof(host, oidc);
+  let exchangeFamily = ipv6Proof !== null ? 4 : undefined;
+
   const exchangeUrl = new URL(`https://${host}/sts/exchange`);
   exchangeUrl.searchParams.set("account", account);
   exchangeUrl.searchParams.set("identity", policy);
   exchangeUrl.searchParams.set("ttl", ttl);
   const exchangeResponse = await retry(
-    (timeoutMs) =>
-      request(exchangeUrl, {
-        method: "POST",
-        timeoutMs,
-        headers: { Authorization: `Bearer ${oidc}` },
-      }),
+    async (timeoutMs) => {
+      const headers = {
+        Authorization: `Bearer ${oidc}`,
+        ...(ipv6Proof !== null ? { [RUNNER_IP_PROOF_HEADER]: ipv6Proof } : {}),
+      };
+      try {
+        return await request(exchangeUrl, {
+          method: "POST",
+          ...(exchangeFamily !== undefined ? { family: exchangeFamily } : {}),
+          timeoutMs,
+          headers,
+        });
+      } catch (error) {
+        // An IPv6-only runner can obtain an IPv6 proof but has no IPv4 route
+        // or A-record resolution; fall back to automatic address selection
+        // only on those failures so transient errors still exchange over IPv4.
+        if (exchangeFamily === 4 && isIpv4Unavailable(error)) {
+          exchangeFamily = undefined;
+        }
+        throw error;
+      }
+    },
     {
       label: "Cloudflare STS exchange",
       requestTimeoutMs: 60_000,

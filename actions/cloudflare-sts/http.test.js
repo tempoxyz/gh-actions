@@ -91,7 +91,43 @@ test("body errors are sanitized and cancel the timer", async () => {
   const pending = h.request("https://sts.example");
   h.headers();
   h.response.emit("error", new Error("secret token in transport error"));
-  await assert.rejects(pending, { message: "HTTPS request failed" });
+  await assert.rejects(pending, (error) => {
+    assert.equal(error.message, "HTTPS request failed");
+    assert.equal(error.code, undefined);
+    return true;
+  });
+  assert.equal(h.timers.size, 0);
+});
+
+test("transport errors preserve safe errno codes without leaking messages", async () => {
+  const h = harness();
+  const pending = h.request("https://sts.example");
+  h.call.emit(
+    "error",
+    Object.assign(new Error("connect ENETUNREACH secret-host"), {
+      code: "ENETUNREACH",
+    }),
+  );
+  await assert.rejects(pending, (error) => {
+    assert.equal(error.message, "HTTPS request failed");
+    assert.equal(error.code, "ENETUNREACH");
+    return true;
+  });
+  assert.equal(h.timers.size, 0);
+});
+
+test("transport errors drop non-errno error codes", async () => {
+  const h = harness();
+  const pending = h.request("https://sts.example");
+  h.call.emit(
+    "error",
+    Object.assign(new Error("transport detail"), { code: "secret token" }),
+  );
+  await assert.rejects(pending, (error) => {
+    assert.equal(error.message, "HTTPS request failed");
+    assert.equal(error.code, undefined);
+    return true;
+  });
   assert.equal(h.timers.size, 0);
 });
 
