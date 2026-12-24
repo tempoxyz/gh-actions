@@ -4,7 +4,13 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
+const { Readable } = require("node:stream");
+const { pipeline } = require("node:stream/promises");
 
+const ORIGIN = "https://aegis.tempoxyz.net";
+const RELEASE_PATH = "/v1/actions/releases";
+const AUDIENCE = ORIGIN;
+const RELEASE_TAG = /^(?:v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?|[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12})$/;
 const DOWNLOAD_ATTEMPTS = 3;
 const DOWNLOAD_RETRY_DELAY_MS = 1_000;
 const DOWNLOAD_JITTER_RATIO = 0.25;
@@ -14,9 +20,14 @@ const GH_API_TIMEOUT_MS = 10 * 1000;
 // and let the retry replace it.
 const RELEASE_DOWNLOAD_TIMEOUT_MS = 120 * 1000;
 const ATTESTATION_TIMEOUT_MS = 60 * 1000;
+const RELEASE_SIGNING_PUBLIC_KEY = fs.readFileSync(path.join(__dirname, "release-signing-key.pem"), "utf8");
 
 function sleep(delay) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+}
+
+function sleepAsync(delay) {
+  return new Promise((resolve) => setTimeout(resolve, delay));
 }
 
 function retrySync(operation, description, options = {}) {
@@ -32,6 +43,24 @@ function retrySync(operation, description, options = {}) {
       if (attempt === attempts) break;
       console.warn(`${description} failed (attempt ${attempt}/${attempts}); retrying.`);
       wait(Math.round(DOWNLOAD_RETRY_DELAY_MS * 2 ** (attempt - 1) * (1 + DOWNLOAD_JITTER_RATIO * random())));
+    }
+  }
+  throw lastError;
+}
+
+async function retryAsync(operation, description, options = {}) {
+  const attempts = options.attempts ?? DOWNLOAD_ATTEMPTS;
+  const wait = options.sleep || sleepAsync;
+  const random = options.random || Math.random;
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      lastError = error;
+      if (attempt === attempts || error?.retryable === false) break;
+      console.warn(`${description} failed (attempt ${attempt}/${attempts}); retrying.`);
+      await wait(Math.round(DOWNLOAD_RETRY_DELAY_MS * 2 ** (attempt - 1) * (1 + DOWNLOAD_JITTER_RATIO * random())));
     }
   }
   throw lastError;
@@ -72,112 +101,195 @@ function expectedDigest(sums, asset) {
   return matches[0][1];
 }
 
+function verifyChecksumsSignature(sums, sigBase64, publicKeyPem = RELEASE_SIGNING_PUBLIC_KEY) {
+  const trimmed = String(sigBase64).trim();
+  if (!trimmed || !/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed) || trimmed.length % 4 !== 0) {
+    throw new Error("SHA256SUMS.sig is not valid base64");
+  }
+  const signature = Buffer.from(trimmed, "base64");
+  if (signature.length !== 64) {
+    throw new Error(`SHA256SUMS.sig has invalid Ed25519 signature length: ${signature.length}`);
+  }
+  const data = Buffer.isBuffer(sums) ? sums : Buffer.from(sums, "utf8");
+  if (!crypto.verify(null, data, publicKeyPem, signature)) {
+    throw new Error("SHA256SUMS signature verification failed");
+  }
+}
+
 function sha256(file) {
   return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
 
-// The environment for every `gh` call: the release token, and any PATH
+// The environment for every `gh` call: the optional token, and any PATH
 // entries the GitHub CLI bootstrap published for later steps, which this
 // process would not otherwise see.
 function ghEnvironment(token, env = process.env, pathEntries = []) {
   return {
     ...env,
-    GH_TOKEN: token,
+    ...(token ? { GH_TOKEN: token } : {}),
     PATH: [...pathEntries, env.PATH || ""].filter(Boolean).join(path.delimiter),
   };
 }
 
-function latestRelease(gh) {
-  // GitHub's `/releases/latest` endpoint excludes draft and prerelease
-  // releases, unlike the general releases list.
-  const response = JSON.parse(runGh(
-    ["api", "repos/tempoxyz/aegis/releases/latest"],
-    "GitHub latest-release request",
-    { ...gh, execOptions: { encoding: "utf8", timeout: GH_API_TIMEOUT_MS, env: gh.env } },
-  ));
-  if (response.draft || response.prerelease || typeof response.tag_name !== "string") {
-    throw new Error("GitHub latest Aegis release is not a stable published release");
+async function fetchOidcToken(env = process.env, { fetcher = fetch, audience = AUDIENCE } = {}) {
+  const requestURL = env.ACTIONS_ID_TOKEN_REQUEST_URL || "";
+  const requestToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN || "";
+  if (!requestURL || !requestToken) {
+    const error = new Error("GitHub Actions OIDC credentials are missing");
+    error.retryable = false;
+    throw error;
   }
-  const match = /^v(\d+\.\d+\.\d+)$/.exec(response.tag_name);
-  if (!match) throw new Error(`GitHub latest Aegis release has an invalid tag: ${response.tag_name}`);
-  return { tag: response.tag_name, version: match[1] };
-}
-
-function releaseCommit(tag, gh) {
-  const commit = runGh(
-    ["api", `repos/tempoxyz/aegis/git/ref/tags/${tag}`, "--jq", ".object.sha"],
-    "GitHub release-commit request",
-    { ...gh, execOptions: { encoding: "utf8", timeout: GH_API_TIMEOUT_MS, env: gh.env } },
-  ).trim();
-  if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`Aegis release ${tag} has an invalid source commit`);
-  return commit;
-}
-
-function downloadReleaseAssets(tag, directory, asset, gh = {}) {
-  const args = [
-    "release", "download", tag,
-    "--repo", "tempoxyz/aegis",
-    "--dir", directory,
-    // A failed attempt can have downloaded some of the requested assets.
-    // Replace them on retry so checksum and provenance verification always
-    // consume one complete download attempt.
-    "--clobber",
-    "--pattern", asset,
-    "--pattern", "SHA256SUMS",
-    "--pattern", "provenance.sigstore.json",
-  ];
-  // The API timeout is too short for an artifact transfer; a stalled transfer
-  // is killed at the download bound and retried like any other failure.
-  runGh(args, "Aegis release download", {
-    ...gh,
-    execOptions: { stdio: "inherit", timeout: RELEASE_DOWNLOAD_TIMEOUT_MS, env: gh.env },
+  const url = new URL(requestURL);
+  if (url.protocol !== "https:") throw new Error("GitHub Actions OIDC URL must use HTTPS");
+  url.searchParams.set("audience", audience);
+  const response = await fetcher(url.toString(), {
+    headers: { Authorization: `Bearer ${requestToken}`, Accept: "application/json" },
+    redirect: "error",
+    signal: AbortSignal.timeout(GH_API_TIMEOUT_MS),
   });
+  if (!response.ok) {
+    throw new Error(`GitHub Actions OIDC request returned HTTP ${response.status}`);
+  }
+  const body = await response.json();
+  if (typeof body?.value !== "string" || !body.value) {
+    throw new Error("GitHub Actions OIDC response did not contain a token");
+  }
+  return body.value;
 }
 
-// Downloads the latest stable Aegis release for the runner and verifies it
-// against SHA256SUMS and its Sigstore provenance. Returns the verified package
-// path and the directory holding it. `execute` and `sleep` are test seams.
-function downloadAndVerify({
-  token,
+async function serverRequest(url, getOidc, { fetcher = fetch, timeout = GH_API_TIMEOUT_MS } = {}) {
+  const token = await getOidc(AUDIENCE);
+  const response = await fetcher(url, {
+    headers: { "x-aegis-github-oidc-jwt": token },
+    redirect: "error",
+    signal: AbortSignal.timeout(timeout),
+  });
+  if (!response.ok) {
+    const error = new Error(`Aegis release server returned HTTP ${response.status} for ${new URL(url).pathname}`);
+    if (response.status === 401 || response.status === 403) error.retryable = false;
+    throw error;
+  }
+  return response;
+}
+
+function validateReleaseMetadata(metadata, tag) {
+  if (!metadata || metadata.tag !== tag || metadata.channel !== "regular" || metadata.prerelease !== false ||
+      typeof metadata.version !== "string" || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(metadata.version) ||
+      !/^[0-9a-f]{40}$/.test(metadata.source_commit)) {
+    throw new Error("Aegis release server returned invalid release metadata");
+  }
+  if (tag !== `v${metadata.version}`) {
+    throw new Error("Aegis release version does not match its tag");
+  }
+  return metadata;
+}
+
+function hasChecksumSignature(metadata) {
+  return Array.isArray(metadata?.assets) && metadata.assets.some((item) => item?.name === "SHA256SUMS.sig");
+}
+
+async function downloadAssetFile(url, destination, getOidc, options) {
+  const response = await serverRequest(url, getOidc, {
+    fetcher: options.fetcher,
+    timeout: RELEASE_DOWNLOAD_TIMEOUT_MS,
+  });
+  if (!response.body) throw new Error(`Aegis release asset ${path.basename(destination)} has no body`);
+  await pipeline(Readable.fromWeb(response.body), fs.createWriteStream(destination));
+}
+
+// Downloads the latest stable Aegis release from the release server and
+// verifies it against SHA256SUMS and either its Ed25519 signature
+// (SHA256SUMS.sig) or Sigstore provenance (provenance.sigstore.json).
+async function downloadAndVerify({
+  token = "",
+  getOidc,
   runnerOS,
   runnerArch,
   env = process.env,
   pathEntries = [],
+  fetcher = fetch,
   execute,
-  sleep,
+  sleep: wait,
+  publicKeyPem = RELEASE_SIGNING_PUBLIC_KEY,
+  origin = ORIGIN,
 } = {}) {
-  if (!token) throw new Error("Aegis release token is missing");
-  const gh = { env: ghEnvironment(token, env, pathEntries), execute, sleep };
-  const release = latestRelease(gh);
-  const asset = assetName(release.version, runnerOS, runnerArch);
-  const commit = releaseCommit(release.tag, gh);
+  const acquireOidc = getOidc || ((audience) => retryAsync(
+    () => fetchOidcToken(env, { fetcher, audience }),
+    "GitHub Actions OIDC request",
+    { sleep: wait },
+  ));
+  let cachedOidc;
+  const oidcProvider = async (audience) => {
+    if (!cachedOidc) cachedOidc = await acquireOidc(audience);
+    return cachedOidc;
+  };
+
+  const nextResponse = await retryAsync(
+    () => serverRequest(`${origin}${RELEASE_PATH}/next?channel=regular`, oidcProvider, { fetcher }),
+    "Aegis latest release lookup",
+    { sleep: wait },
+  );
+  const latest = await nextResponse.json();
+  const tag = latest?.tag;
+  if (typeof tag !== "string" || !RELEASE_TAG.test(tag) || !/^v\d+\.\d+\.\d+$/.test(tag)) {
+    throw new Error(`Aegis release server returned an invalid latest stable tag: ${tag}`);
+  }
+
+  const metadataResponse = await retryAsync(
+    () => serverRequest(`${origin}${RELEASE_PATH}/regular/${encodeURIComponent(tag)}`, oidcProvider, { fetcher }),
+    "Aegis release lookup",
+    { sleep: wait },
+  );
+  const metadata = validateReleaseMetadata(await metadataResponse.json(), tag);
+  const asset = assetName(metadata.version, runnerOS, runnerArch);
+  const useSignature = hasChecksumSignature(metadata);
+  const verificationAsset = useSignature ? "SHA256SUMS.sig" : "provenance.sigstore.json";
+
   const directory = fs.mkdtempSync(path.join(env.RUNNER_TEMP || os.tmpdir(), "aegis-release-"));
-  downloadReleaseAssets(release.tag, directory, asset, gh);
+  const downloads = [asset, "SHA256SUMS", verificationAsset].map((name) => {
+    const url = `${origin}${RELEASE_PATH}/regular/${encodeURIComponent(tag)}/assets/${encodeURIComponent(name)}`;
+    return retryAsync(
+      () => downloadAssetFile(url, path.join(directory, name), oidcProvider, { fetcher }),
+      `Aegis release asset ${name}`,
+      { sleep: wait },
+    );
+  });
+  const settled = await Promise.allSettled(downloads);
+  for (const outcome of settled) {
+    if (outcome.status === "rejected") throw outcome.reason;
+  }
 
   const artifact = path.join(directory, asset);
-  const bundle = path.join(directory, "provenance.sigstore.json");
-  const expected = expectedDigest(fs.readFileSync(path.join(directory, "SHA256SUMS"), "utf8"), asset);
+  const sumsBytes = fs.readFileSync(path.join(directory, "SHA256SUMS"));
+  const expected = expectedDigest(sumsBytes.toString("utf8"), asset);
   assert.equal(sha256(artifact), expected, `${asset} does not match SHA256SUMS`);
 
-  runGh([
-    "attestation", "verify", artifact,
-    "--repo", "tempoxyz/aegis",
-    "--bundle", bundle,
-    "--signer-workflow", "tempoxyz/aegis/.github/workflows/release.yml",
-    "--source-digest", commit,
-    "--source-ref", "refs/heads/main",
-    "--deny-self-hosted-runners",
-  ], "Aegis provenance verification", {
-    ...gh,
-    execOptions: { stdio: "inherit", timeout: ATTESTATION_TIMEOUT_MS, env: gh.env },
-  });
+  if (useSignature) {
+    const sigBase64 = fs.readFileSync(path.join(directory, "SHA256SUMS.sig"), "utf8");
+    verifyChecksumsSignature(sumsBytes, sigBase64, publicKeyPem);
+  } else {
+    const bundle = path.join(directory, "provenance.sigstore.json");
+    runGh([
+      "attestation", "verify", artifact,
+      "--repo", "tempoxyz/aegis",
+      "--bundle", bundle,
+      "--signer-workflow", "tempoxyz/aegis/.github/workflows/release.yml",
+      "--source-digest", metadata.source_commit,
+      "--source-ref", "refs/heads/main",
+      "--deny-self-hosted-runners",
+    ], "Aegis provenance verification", {
+      execute,
+      sleep: wait,
+      execOptions: { stdio: "inherit", timeout: ATTESTATION_TIMEOUT_MS, env: ghEnvironment(token, env, pathEntries) },
+    });
+  }
 
   return { package: artifact, directory };
 }
 
-function main() {
-  const result = downloadAndVerify({
-    token: process.env.GH_TOKEN,
+async function main() {
+  const result = await downloadAndVerify({
+    token: process.env.GH_TOKEN || "",
     runnerOS: process.env.RUNNER_OPERATING_SYSTEM,
     runnerArch: process.env.RUNNER_ARCHITECTURE,
   });
@@ -186,24 +298,27 @@ function main() {
 }
 
 if (require.main === module) {
-  try {
-    main();
-  } catch (error) {
+  main().catch((error) => {
     console.error(error);
     process.exitCode = 1;
-  }
+  });
 }
 
 module.exports = {
   ATTESTATION_TIMEOUT_MS,
+  AUDIENCE,
   DOWNLOAD_JITTER_RATIO,
   GH_API_TIMEOUT_MS,
+  ORIGIN,
   RELEASE_DOWNLOAD_TIMEOUT_MS,
+  RELEASE_SIGNING_PUBLIC_KEY,
   assetName,
   downloadAndVerify,
   expectedDigest,
-  downloadReleaseAssets,
   ghEnvironment,
+  hasChecksumSignature,
+  retryAsync,
   retrySync,
   runGh,
+  verifyChecksumsSignature,
 };

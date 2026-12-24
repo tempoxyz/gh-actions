@@ -11,7 +11,7 @@ const { MANAGERS, childEnvironment, startProvider } = require("./token-provider.
 
 const manifest = fs.readFileSync(path.join(__dirname, "action.yml"), "utf8");
 
-test("uses both STS exchanges and the aegis download policy", () => {
+test("uses Socket STS and Aegis release server OIDC download", () => {
   assert.match(manifest, /uses: \$\/actions\/socket-sts$/m);
   assert.match(manifest, /upload-aegis-report: "false"/);
   assert.match(manifest, /uses: \$\/actions\/aegis-report$/m);
@@ -24,34 +24,30 @@ test("uses both STS exchanges and the aegis download policy", () => {
   );
   assert.ok(manifest.indexOf("uses: $/actions/socket-sts") < lifecycle);
   assert.match(manifest, /linux-installation-config:.*runner\.os == 'Linux'.*steps\.config\.outputs\.path/);
-  assert.match(manifest, /uses: \$\/actions\/github-sts$/m);
-  assert.match(manifest, /scope: tempoxyz\/aegis\r?\n/);
-  assert.match(manifest, /policy: download-releases\r?\n/);
+  assert.doesNotMatch(manifest, /uses: \$\/actions\/github-sts$/m);
   assert.match(manifest, /host: \$\{\{ inputs\.socket-sts-host \}\}/);
   assert.doesNotMatch(manifest, /\bdev:/);
   assert.match(manifest, /INPUT_SOCKET_TOKEN: \$\{\{ steps\.socket-token\.outputs\.token \}\}/);
   assert.match(manifest, /aegis install --config/);
 });
 
-test("downloads the latest stable release and verifies its checksums and provenance", () => {
+test("downloads the latest stable release from the release server and verifies checksums and signature", () => {
   const downloader = fs.readFileSync(path.join(__dirname, "download.cjs"), "utf8");
-  assert.match(downloader, /repos\/tempoxyz\/aegis\/releases\/latest/);
-  assert.match(downloader, /response\.draft \|\| response\.prerelease/);
-  assert.doesNotMatch(downloader, /RELEASE_TAG|RELEASE_COMMIT|RELEASE_VERSION/);
+  assert.match(downloader, /https:\/\/aegis\.tempoxyz\.net/);
+  assert.match(downloader, /\/v1\/actions\/releases/);
+  assert.match(downloader, /x-aegis-github-oidc-jwt/);
   assert.match(downloader, /SHA256SUMS/);
+  assert.match(downloader, /SHA256SUMS\.sig/);
+  assert.match(downloader, /verifyChecksumsSignature/);
   assert.match(downloader, /provenance\.sigstore\.json/);
   assert.match(downloader, /attestation.*verify/s);
   assert.match(downloader, /tempoxyz\/aegis\/\.github\/workflows\/release\.yml/);
   assert.match(downloader, /"--source-ref", "refs\/heads\/main"/);
   assert.match(downloader, /--deny-self-hosted-runners/);
   assert.match(downloader, /DOWNLOAD_ATTEMPTS = 3/);
-  assert.match(downloader, /--clobber/);
   assert.match(downloader, /GH_API_TIMEOUT_MS = 10 \* 1000/);
   assert.match(downloader, /RELEASE_DOWNLOAD_TIMEOUT_MS = 120 \* 1000/);
   assert.match(downloader, /ATTESTATION_TIMEOUT_MS = 60 \* 1000/);
-  // \s+ rather than \n: Windows checkouts use CRLF.
-  assert.match(downloader, /"Aegis release download", \{[^}]*execOptions: \{ stdio: "inherit", timeout: RELEASE_DOWNLOAD_TIMEOUT_MS, env: gh\.env \},/);
-  assert.match(downloader, /"Aegis provenance verification", \{[^}]*execOptions: \{ stdio: "inherit", timeout: ATTESTATION_TIMEOUT_MS, env: gh\.env \},/);
   assert.match(downloader, /Aegis provenance verification/);
 });
 
@@ -152,85 +148,32 @@ test("setup uses the STS runtime without installing Node or modifying PATH", () 
   assert.doesNotMatch(manifest, /actions\/setup-node|GITHUB_PATH|run: node /);
 });
 
-test("download works without node on PATH and fails closed on verification errors", {
+test("download CLI runs via RUNNER_NODE without node on PATH and fails closed without OIDC", {
   skip: process.platform === "win32" && "POSIX shell fixture; Windows is covered by the live action matrix",
 }, () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "aegis-no-node-"));
-  const digest = crypto.createHash("sha256").update("artifact").digest("hex");
   try {
     const bin = path.join(directory, "bin with spaces");
     fs.mkdirSync(bin);
     const runtime = path.join(bin, "runner-runtime");
     fs.symlinkSync(process.execPath, runtime);
-    fs.writeFileSync(path.join(bin, "gh"), `#!/bin/sh
-set -eu
-case "$1 $2" in
-  'api repos/tempoxyz/aegis/releases/latest')
-    printf '%s\\n' '{"tag_name":"v1.2.3","draft":false,"prerelease":false}' ;;
-  'api repos/tempoxyz/aegis/git/ref/tags/v1.2.3')
-    printf '%s\\n' '${"a".repeat(40)}' ;;
-  'release download')
-    attempts_file=$TEST_DOWNLOAD_ATTEMPTS
-    attempts=0
-    if [ -f "$attempts_file" ]; then IFS= read -r attempts < "$attempts_file"; fi
-    attempts=$((attempts + 1))
-    printf '%s\n' "$attempts" > "$attempts_file"
-    if [ "$attempts" -le "$TEST_DOWNLOAD_FAILURES" ]; then
-      exit 1
-    fi
-    shift 2
-    while [ "$#" -gt 0 ]; do
-      if [ "$1" = --dir ]; then target=$2; fi
-      shift
-    done
-    printf artifact > "$target/aegis-1.2.3-linux-amd64.deb"
-    printf '%s  %s\\n' "$TEST_DIGEST" aegis-1.2.3-linux-amd64.deb > "$target/SHA256SUMS"
-    printf '{}' > "$target/provenance.sigstore.json" ;;
-  'attestation verify')
-    printf '%s\\n' "$@" > "$TEST_ATTESTATION_ARGS"
-    exit "$TEST_ATTESTATION_STATUS" ;;
-  *) exit 99 ;;
-esac
-`, { mode: 0o700 });
+    const output = path.join(directory, "output");
     const command = manifest.match(/run: '([^'\n]*\/download\.cjs[^'\n]*)'/)[1];
-    for (const scenario of ["success", "retry", "download", "checksum", "provenance"]) {
-      const output = path.join(directory, `${scenario}.output`);
-      const args = path.join(directory, `${scenario}.args`);
-      const attempts = path.join(directory, `${scenario}.attempts`);
-      const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", command], {
-        encoding: "utf8",
-        env: {
-          PATH: bin,
-          RUNNER_NODE: runtime,
-          GITHUB_ACTION_PATH: __dirname,
-          GITHUB_OUTPUT: output,
-          RUNNER_TEMP: directory,
-          GH_TOKEN: "test-release-token",
-          RUNNER_OPERATING_SYSTEM: "Linux",
-          RUNNER_ARCHITECTURE: "X64",
-          TEST_DIGEST: scenario === "checksum" ? "0".repeat(64) : digest,
-          TEST_ATTESTATION_ARGS: args,
-          TEST_ATTESTATION_STATUS: scenario === "provenance" ? "1" : "0",
-          TEST_DOWNLOAD_ATTEMPTS: attempts,
-          TEST_DOWNLOAD_FAILURES: scenario === "retry" ? "1" : scenario === "download" ? "3" : "0",
-        },
-      });
-      if (scenario === "success" || scenario === "retry") {
-        assert.equal(result.status, 0, result.stderr);
-        if (scenario === "retry") assert.equal(fs.readFileSync(attempts, "utf8").trim(), "2");
-        assert.match(fs.readFileSync(output, "utf8"), /package=.*aegis-1\.2\.3-linux-amd64\.deb/);
-        const verification = fs.readFileSync(args, "utf8");
-        assert.ok(verification.includes("--source-digest\n" + "a".repeat(40)));
-        assert.ok(verification.includes("--signer-workflow\ntempoxyz/aegis/.github/workflows/release.yml"));
-        assert.ok(verification.includes("--source-ref\nrefs/heads/main"));
-        assert.ok(verification.includes("--deny-self-hosted-runners"));
-      } else {
-        assert.notEqual(result.status, 0, scenario);
-        assert.equal(fs.existsSync(output), false, `${scenario} must not publish an artifact`);
-        if (scenario === "download") assert.equal(fs.readFileSync(attempts, "utf8").trim(), "3");
-      }
-      if (scenario === "checksum") assert.equal(fs.existsSync(args), false);
-    }
+    const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", command], {
+      encoding: "utf8",
+      env: {
+        PATH: bin,
+        RUNNER_NODE: runtime,
+        GITHUB_ACTION_PATH: __dirname,
+        GITHUB_OUTPUT: output,
+        RUNNER_TEMP: directory,
+        RUNNER_OPERATING_SYSTEM: "Linux",
+        RUNNER_ARCHITECTURE: "X64",
+      },
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /OIDC credentials are missing/);
+    assert.equal(fs.existsSync(output), false);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -279,8 +222,7 @@ const manifestLF = manifest.replace(/\r\n/g, "\n");
 // the previous stage succeeded, so a failure anywhere stops all later work.
 const SETUP_CHAIN = [
   ["Exchange GitHub OIDC token for a Socket token", "steps.oidc.outputs.available == 'true'"],
-  ["Exchange GitHub OIDC token for Aegis release access", "steps.socket-token.outcome == 'success'"],
-  ["Ensure GitHub CLI supports attestation verification", "steps.release-token.outcome == 'success'"],
+  ["Ensure GitHub CLI supports attestation verification", "steps.socket-token.outcome == 'success'"],
   ["Download and verify Aegis", "steps.gh-cli.outcome == 'success'"],
   ["Prepare Aegis configuration", "steps.download.outcome == 'success'"],
   ["Prepare Aegis lifecycle and register cleanup", "steps.config.outcome == 'success'"],
@@ -306,7 +248,7 @@ test("every setup stage degrades instead of failing and gates the next stage", (
   const report = manifestStep("Report package firewall status");
   assert.ok(manifestLF.indexOf("- name: Report package firewall status") > Math.max(...order));
   assert.doesNotMatch(report, /continue-on-error/);
-  for (const id of ["socket-token", "release-token", "gh-cli", "download", "config", "lifecycle", "install-linux", "install-macos", "install-windows"]) {
+  for (const id of ["socket-token", "gh-cli", "download", "config", "lifecycle", "install-linux", "install-macos", "install-windows"]) {
     assert.ok(report.includes(`\${{ steps.${id}.outcome }}`), `the report must read the ${id} outcome`);
   }
 });
@@ -323,7 +265,7 @@ function reportScript() {
 }
 
 const REPORT_STAGES = [
-  "SOCKET_TOKEN", "RELEASE_TOKEN", "GH_CLI", "DOWNLOAD", "CONFIG", "LIFECYCLE",
+  "SOCKET_TOKEN", "GH_CLI", "DOWNLOAD", "CONFIG", "LIFECYCLE",
   "INSTALL_LINUX", "INSTALL_MACOS", "INSTALL_WINDOWS",
 ];
 
@@ -359,7 +301,6 @@ test("the report step names the first failed stage in a warning annotation", {
 
   const expectations = [
     ["SOCKET_TOKEN", "the Socket STS did not issue a Socket API token"],
-    ["RELEASE_TOKEN", "the GitHub STS did not issue an Aegis release download token"],
     ["GH_CLI", "a GitHub CLI with attestation support could not be bootstrapped"],
     ["DOWNLOAD", "the Aegis release could not be downloaded and verified"],
     ["CONFIG", "the Aegis token provider could not be started"],
@@ -578,42 +519,109 @@ test("Linux skips APT on successful direct installation and never starts Aegis a
   assert.deepEqual(delays, [1000, 2000]);
 });
 
-test("downloadAndVerify runs gh with the release token and any bootstrapped PATH entries", () => {
+test("downloadAndVerify verifies Ed25519 SHA256SUMS.sig without invoking gh", async () => {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  const publicKeyPem = publicKey.export({ type: "spki", format: "pem" });
+  const asset = "aegis-1.2.3-linux-amd64.deb";
+  const digest = crypto.createHash("sha256").update("artifact").digest("hex");
+  const sums = `${digest}  ${asset}\n`;
+  const sig = crypto.sign(null, Buffer.from(sums, "utf8"), privateKey).toString("base64");
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "aegis-download-sig-"));
+  const requests = [];
+  const fetcher = async (url, options) => {
+    requests.push({ url, options });
+    if (url.endsWith("/next?channel=regular")) return Response.json({ tag: "v1.2.3" });
+    if (url.endsWith("/regular/v1.2.3")) {
+      return Response.json({
+        tag: "v1.2.3",
+        version: "1.2.3",
+        channel: "regular",
+        prerelease: false,
+        source_commit: "a".repeat(40),
+        assets: [{ name: asset }, { name: "SHA256SUMS" }, { name: "SHA256SUMS.sig" }],
+      });
+    }
+    if (url.endsWith(`/${asset}`)) return new Response("artifact");
+    if (url.endsWith("/SHA256SUMS")) return new Response(sums);
+    if (url.endsWith("/SHA256SUMS.sig")) return new Response(`${sig}\n`);
+    return new Response("missing", { status: 404 });
+  };
+  try {
+    const result = await downloadAndVerify({
+      getOidc: async (audience) => { assert.equal(audience, "https://aegis.tempoxyz.net"); return "oidc-jwt"; },
+      runnerOS: "Linux",
+      runnerArch: "X64",
+      env: { PATH: "/usr/bin", RUNNER_TEMP: directory },
+      fetcher,
+      execute: () => { throw new Error("gh must not be called when SHA256SUMS.sig is present"); },
+      sleep: async () => {},
+      publicKeyPem,
+    });
+    assert.match(result.package, /aegis-1\.2\.3-linux-amd64\.deb$/);
+    assert.equal(fs.readFileSync(result.package, "utf8"), "artifact");
+    assert.ok(requests.every(({ options }) => options.headers["x-aegis-github-oidc-jwt"] === "oidc-jwt"));
+
+    await assert.rejects(
+      downloadAndVerify({
+        getOidc: async () => "oidc-jwt",
+        runnerOS: "Linux",
+        runnerArch: "X64",
+        env: { PATH: "/usr/bin", RUNNER_TEMP: directory },
+        fetcher: async (url, options) => url.endsWith("/SHA256SUMS.sig") ? new Response(Buffer.alloc(64).toString("base64")) : fetcher(url, options),
+        sleep: async () => {},
+        publicKeyPem,
+      }),
+      /signature verification failed/,
+    );
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("downloadAndVerify falls back to Sigstore attestation when SHA256SUMS.sig is absent", async () => {
+  const asset = "aegis-1.2.3-linux-amd64.deb";
   const digest = crypto.createHash("sha256").update("artifact").digest("hex");
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "aegis-download-unit-"));
   const calls = [];
+  const fetcher = async (url) => {
+    if (url.endsWith("/next?channel=regular")) return Response.json({ tag: "v1.2.3" });
+    if (url.endsWith("/regular/v1.2.3")) {
+      return Response.json({
+        tag: "v1.2.3",
+        version: "1.2.3",
+        channel: "regular",
+        prerelease: false,
+        source_commit: "a".repeat(40),
+        assets: [{ name: asset }, { name: "SHA256SUMS" }, { name: "provenance.sigstore.json" }],
+      });
+    }
+    if (url.endsWith(`/${asset}`)) return new Response("artifact");
+    if (url.endsWith("/SHA256SUMS")) return new Response(`${digest}  ${asset}\n`);
+    if (url.endsWith("/provenance.sigstore.json")) return new Response("{}");
+    return new Response("missing", { status: 404 });
+  };
   const execute = (command, args, options) => {
     calls.push({ command, args, env: options.env });
-    if (args[0] === "api" && args[1].endsWith("releases/latest")) return JSON.stringify({ tag_name: "v1.2.3", draft: false, prerelease: false });
-    if (args[0] === "api") return `${"a".repeat(40)}\n`;
-    if (args[0] === "release") {
-      const target = args[args.indexOf("--dir") + 1];
-      fs.writeFileSync(path.join(target, "aegis-1.2.3-linux-amd64.deb"), "artifact");
-      fs.writeFileSync(path.join(target, "SHA256SUMS"), `${digest}  aegis-1.2.3-linux-amd64.deb\n`);
-      fs.writeFileSync(path.join(target, "provenance.sigstore.json"), "{}");
-      return "";
-    }
     return "";
   };
   try {
-    const result = downloadAndVerify({
-      token: "release-token",
+    const result = await downloadAndVerify({
+      token: "job-token",
+      getOidc: async () => "oidc-jwt",
       runnerOS: "Linux",
       runnerArch: "X64",
       env: { PATH: "/usr/bin", RUNNER_TEMP: directory },
       pathEntries: ["/bootstrap/gh/bin"],
+      fetcher,
       execute,
-      sleep: () => {},
+      sleep: async () => {},
     });
     assert.match(result.package, /aegis-1\.2\.3-linux-amd64\.deb$/);
     assert.ok(result.directory.startsWith(directory));
-    assert.deepEqual(calls.map((call) => call.args[0]), ["api", "api", "release", "attestation"]);
-    for (const call of calls) {
-      assert.equal(call.command, "gh");
-      assert.equal(call.env.GH_TOKEN, "release-token");
-      assert.equal(call.env.PATH, ["/bootstrap/gh/bin", "/usr/bin"].join(path.delimiter));
-    }
-    assert.throws(() => downloadAndVerify({ token: "", runnerOS: "Linux", runnerArch: "X64" }), /release token is missing/);
+    assert.deepEqual(calls.map((call) => call.args[0]), ["attestation"]);
+    assert.equal(calls[0].command, "gh");
+    assert.equal(calls[0].env.GH_TOKEN, "job-token");
+    assert.equal(calls[0].env.PATH, ["/bootstrap/gh/bin", "/usr/bin"].join(path.delimiter));
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

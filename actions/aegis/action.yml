@@ -61,23 +61,13 @@ runs:
         host: ${{ inputs.socket-sts-host }}
         upload-aegis-report: "false"
 
-    - name: Exchange GitHub OIDC token for Aegis release access
-      if: steps.socket-token.outcome == 'success'
-      id: release-token
-      continue-on-error: true
-      uses: $/actions/github-sts
-      with:
-        scope: tempoxyz/aegis
-        policy: download-releases
-        ttl: 15m
-
     - name: Ensure GitHub CLI supports attestation verification
-      if: steps.release-token.outcome == 'success'
+      if: steps.socket-token.outcome == 'success'
       id: gh-cli
       continue-on-error: true
       shell: bash
       env:
-        GH_TOKEN: ${{ steps.release-token.outputs.token }}
+        GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
         retry() {
@@ -100,7 +90,7 @@ runs:
       continue-on-error: true
       shell: bash
       env:
-        GH_TOKEN: ${{ steps.release-token.outputs.token }}
+        GH_TOKEN: ${{ github.token }}
         RUNNER_ARCHITECTURE: ${{ runner.arch }}
         RUNNER_OPERATING_SYSTEM: ${{ runner.os }}
         RUNNER_NODE: ${{ steps.socket-token.outputs.node-path }}
@@ -233,7 +223,6 @@ runs:
       shell: bash
       env:
         SOCKET_TOKEN_OUTCOME: ${{ steps.socket-token.outcome }}
-        RELEASE_TOKEN_OUTCOME: ${{ steps.release-token.outcome }}
         GH_CLI_OUTCOME: ${{ steps.gh-cli.outcome }}
         DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
         CONFIG_OUTCOME: ${{ steps.config.outcome }}
@@ -255,7 +244,6 @@ runs:
         reason="Aegis setup did not complete"
         for stage in \
           "$SOCKET_TOKEN_OUTCOME|the Socket STS did not issue a Socket API token" \
-          "$RELEASE_TOKEN_OUTCOME|the GitHub STS did not issue an Aegis release download token" \
           "$GH_CLI_OUTCOME|a GitHub CLI with attestation support could not be bootstrapped" \
           "$DOWNLOAD_OUTCOME|the Aegis release could not be downloaded and verified" \
           "$CONFIG_OUTCOME|the Aegis token provider could not be started" \
