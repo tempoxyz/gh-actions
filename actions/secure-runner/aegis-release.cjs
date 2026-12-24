@@ -86,7 +86,7 @@ async function resolveReleaseMetadata({ version, getOidc, fetcher, sleep }) {
   const options = { fetcher };
   let tag = version;
   if (!tag) {
-    const response = await retry(() => request(`${ORIGIN}${RELEASE_PATH}/next?channel=regular`, getOidc, options), "Aegis latest release lookup", sleep);
+    const response = await retry(() => request(`${ORIGIN}${RELEASE_PATH}/next?channel=regular&verify=ed25519`, getOidc, options), "Aegis latest release lookup", sleep);
     const latest = await response.json();
     tag = latest?.tag;
     if (typeof tag !== "string" || !RELEASE_TAG.test(tag) || releaseChannel(tag) !== "regular") {

@@ -52,7 +52,7 @@ for (const [requested, tag, version, channel] of [
       });
       assert.equal(fs.readFileSync(result.package, "utf8"), "artifact");
       assert.equal(verified, true, "must await provenance verification before returning the artifact");
-      assert.equal(requests.some(({ url }) => url.includes("/next?")), requested === "");
+      assert.equal(requests.some(({ url }) => url.endsWith("/next?channel=regular&verify=ed25519")), requested === "");
       assert.equal(requests[requested === "" ? 1 : 0].url,
         `https://aegis.tempoxyz.net/v1/actions/releases/${channel}/${tag}`);
       assert.ok(requests.every(({ options }) => options.headers["x-aegis-github-oidc-jwt"] === "oidc-assertion"));

@@ -226,7 +226,7 @@ async function downloadAndVerify({
   };
 
   const nextResponse = await retryAsync(
-    (attempt) => serverRequest(`${origin}${RELEASE_PATH}/next?channel=regular`, oidcProvider, { fetcher, fresh: attempt > 1 }),
+    (attempt) => serverRequest(`${origin}${RELEASE_PATH}/next?channel=regular&verify=ed25519`, oidcProvider, { fetcher, fresh: attempt > 1 }),
     "Aegis latest release lookup",
     { sleep: wait },
   );
