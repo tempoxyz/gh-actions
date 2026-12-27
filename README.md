@@ -110,7 +110,6 @@ what is excluded from each copy and why are in the manifest `notes`.
 | [`goreleaser/goreleaser-action`](https://github.com/goreleaser/goreleaser-action/blob/73cd4ffe39ceae11aafd47343ff35e8be087f14c/README.md) | master (`73cd4ff`) | GitHub Action for GoReleaser, a release automation tool for Go projects |
 | [`gradle/actions`](https://github.com/gradle/actions/blob/f9f39a915cd0648dca917c72880100a59df96944/README.md) | main (`f9f39a9`) | A collection of actions for building Gradle projects, as well as generating a dependency graph via Dependency Submission. |
 | [`grafana/setup-k6-action`](https://github.com/grafana/setup-k6-action/blob/43b9fc21641a76002687994433dd586f56e791b1/README.md) | v1.2.2 (`43b9fc2`) | Install a specific version of k6 and setup the environment for running k6 tests |
-| [`helm/chart-releaser-action`](https://github.com/helm/chart-releaser-action/blob/fae9146b935c45c307b67c4495043ea3fd3e3355/README.md) | main (`fae9146`) | Host a Helm charts repo on GitHub Pages |
 | [`helm/chart-testing-action`](https://github.com/helm/chart-testing-action/blob/f3ef15d8179cc3d72028604dfbf96178583a50a2/README.md) | main (`f3ef15d`) | Install the Helm chart-testing tool |
 | [`imjasonh/setup-crane`](https://github.com/imjasonh/setup-crane/blob/feee3b6bb0d4c68370f256a4502498c9227e5c6b/README.md) | main (`feee3b6`) | Install and authorize crane |
 | [`jakebailey/pyright-action`](https://github.com/jakebailey/pyright-action/blob/f277f677b2586fde498a7165829b97c010e7365f/README.md) | main (`f277f67`) | Run pyright |

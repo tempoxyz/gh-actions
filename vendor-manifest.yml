@@ -771,14 +771,6 @@ actions:
       Node action; runs dist/index.js. excluded: src/, tsconfig*.json, package-lock.json, .yarnrc*,
       .npmrc, .node-version, catalog-info.yaml, dev/
 
-  - name: helm/chart-releaser-action
-    ref: main
-    ref_type: branch
-    sha: fae9146b935c45c307b67c4495043ea3fd3e3355
-    exclude: []
-    notes: >-
-      Composite action; loads cr.sh from the action directory.
-
   - name: helm/chart-testing-action
     ref: main
     ref_type: branch
