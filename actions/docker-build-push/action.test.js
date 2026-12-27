@@ -60,7 +60,8 @@ test("parseTargets sends each image to its own registry and the mirrors", () => 
     "ghcr.io": all.slice(0, 3),
     "docker.io": ["tempoxyz/b:v1"],
   });
-  assert.throws(() => parse("tempoxyz/app"), /no tag/);
+  // Docker reads a repository without a tag as its latest tag.
+  assert.ok(parse("localhost:5000/tempoxyz/app")["localhost:5000"].includes("tempoxyz/app:latest"));
   assert.throws(() => parse("bad tag"), /Invalid image tag/);
   assert.throws(
     () => parseTargets({ image: "tempoxyz/a", rawTags: "", mirrors: [] }),

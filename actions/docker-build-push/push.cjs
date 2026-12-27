@@ -60,9 +60,11 @@ function parseTargets({ image, rawTags, includeShaTag, shortSha, mirrors }) {
       add(primary.registry, primary.repository, reference, line);
       continue;
     }
-    if (colon <= reference.lastIndexOf("/")) throw new Error(`Image reference has no tag: ${line}`);
-    const { registry, repository } = splitImageReference(reference.slice(0, colon));
-    add(registry, repository, reference.slice(colon + 1), line);
+    const tagged = colon > reference.lastIndexOf("/");
+    const { registry, repository } = splitImageReference(
+      tagged ? reference.slice(0, colon) : reference,
+    );
+    add(registry, repository, tagged ? reference.slice(colon + 1) : "latest", line);
   }
   if (targets.size === 0) throw new Error("At least one tag is required to push");
   return new Map([...targets].map(([registry, images]) => [registry, [...images]]));
