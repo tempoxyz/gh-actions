@@ -43,29 +43,29 @@ test("parseRegistries deduplicates and honors opt-outs", () => {
   assert.throws(() => parseRegistries(["docker.io/tempoxyz"]), /Invalid registry host/);
 });
 
-test("parseTargets keeps each reference's own repository and registry", () => {
-  assert.deepEqual(
-    parseTargets({
-      image: "docker.io/tempoxyz/app",
-      rawTags:
-        "ghcr.io/tempoxyz/app:latest\ndocker.io/tempoxyz/app:latest\ntempoxyz/other:v1.2.3\nedge",
-      includeShaTag: true,
-      shortSha: "abc1234",
-    }),
-    {
-      hosts: ["docker.io", "ghcr.io"],
-      images: [
-        "tempoxyz/app:sha-abc1234",
-        "tempoxyz/app:latest",
-        "tempoxyz/app:edge",
-        "tempoxyz/other:v1.2.3",
-      ],
-    },
-  );
-  const parse = (rawTags) => parseTargets({ image: "docker.io/tempoxyz/app", rawTags });
+test("parseTargets sends each image to its own registry and the mirrors", () => {
+  const parse = (rawTags, mirrors = ["docker.io", "dkr.tempoxyz.org"], image = "ghcr.io/tempoxyz/a") =>
+    Object.fromEntries(
+      parseTargets({ image, rawTags, includeShaTag: true, shortSha: "abc1234", mirrors }),
+    );
+  const all = ["tempoxyz/a:sha-abc1234", "tempoxyz/a:v1", "tempoxyz/a:edge", "tempoxyz/b:v1"];
+  const tags = "ghcr.io/tempoxyz/a:v1\nedge\ndocker.io/tempoxyz/b:v1";
+  assert.deepEqual(parse(tags), {
+    "ghcr.io": all.slice(0, 3),
+    "docker.io": all,
+    "dkr.tempoxyz.org": all,
+  });
+  // Without mirrors, each image goes only where the caller said.
+  assert.deepEqual(parse(tags, ["", ""]), {
+    "ghcr.io": all.slice(0, 3),
+    "docker.io": ["tempoxyz/b:v1"],
+  });
   assert.throws(() => parse("tempoxyz/app"), /no tag/);
   assert.throws(() => parse("bad tag"), /Invalid image tag/);
-  assert.throws(() => parse(""), /At least one tag/);
+  assert.throws(
+    () => parseTargets({ image: "tempoxyz/a", rawTags: "", mirrors: [] }),
+    /At least one tag/,
+  );
 });
 
 test("pushAll pushes to Docker Hub and Cloudflare in parallel with chunk limits", async (t) => {
@@ -214,7 +214,7 @@ test("pushAll stops waiting for a registry that hangs once another has the image
     10,
   );
   assert.deepEqual(result.succeeded, ["dkr.tempoxyz.org"]);
-  assert.match(logs.at(-1), /^::warning .*docker\.io: no answer/);
+  assert.match(logs.at(-1), /^::warning .*docker\.io: not finished/);
 });
 
 test("pushAll reports regctl's final error line", async (t) => {

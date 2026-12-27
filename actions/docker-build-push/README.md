@@ -2,9 +2,9 @@
 
 Build a container image once with Buildx and push it to all configured registries (Docker Hub and `dkr.tempoxyz.org` by default) in parallel using `regctl` with chunked uploads.
 
-If a registry is unavailable, the action adds a warning annotation and still succeeds as long as one registry receives the image, even if the one that failed is the registry in `image`. It fails only if every registry fails. Once one registry has the image, the others get ten more minutes. A job that then deploys from one registry should check `failed-registries` first.
+If a registry is unavailable, the action adds a warning annotation and still succeeds as long as one registry receives the image, even if the one that failed is the registry in `image`. It fails only if every registry fails. Once one registry has the image, the others get ten more minutes, or three times as long as the first took if that is longer. A job that then deploys from one registry should check `failed-registries` first.
 
-Every tag goes to every registry. A full reference in `tags` keeps its own repository, and its registry joins the list. Log in to each registry first, with [`docker-login`](../docker-login).
+Every tag goes to Docker Hub, `dkr.tempoxyz.org` and `additional-registries`. A full reference in `tags` keeps its own repository and also goes to the registry it names. A bare tag also goes to the registry in `image`. Log in to each registry first, with [`docker-login`](../docker-login).
 
 ## Inputs
 

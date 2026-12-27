@@ -33,22 +33,23 @@ function parseRegistries(hosts) {
   return unique;
 }
 
-// Reads the tags to push, by repository. A full reference keeps its own
-// repository, since docker-metadata-tags can name several, and adds its
-// registry to the targets. A bare tag belongs to the image input.
-function parseTargets({ image, rawTags, includeShaTag, shortSha }) {
+// Maps each registry to the images it gets. Every image goes to the mirrors. A
+// full reference also goes to the registry it names, and a bare tag to the
+// registry in the image input.
+function parseTargets({ image, rawTags, includeShaTag, shortSha, mirrors }) {
   const primary = splitImageReference(image);
-  const tags = new Map();
-  const hosts = [primary.registry];
-  const add = (repository, tag, line) => {
+  const targets = new Map();
+  const add = (registry, repository, tag, line) => {
     if (!REPO_PATH_PATTERN.test(repository)) throw new Error(`Invalid repository path: ${repository}`);
     if (!TAG_PATTERN.test(tag)) throw new Error(`Invalid image tag: ${line}`);
-    if (!tags.has(repository)) tags.set(repository, new Set());
-    tags.get(repository).add(tag);
+    for (const host of parseRegistries([registry, ...mirrors])) {
+      if (!targets.has(host)) targets.set(host, new Set());
+      targets.get(host).add(`${repository}:${tag}`);
+    }
   };
   if (includeShaTag) {
     if (!shortSha) throw new Error("short SHA is required when include-sha-tag is true");
-    add(primary.repository, `sha-${shortSha}`);
+    add(primary.registry, primary.repository, `sha-${shortSha}`);
   }
   for (const raw of String(rawTags || "").split(/\r?\n/)) {
     const line = raw.trim();
@@ -56,21 +57,15 @@ function parseTargets({ image, rawTags, includeShaTag, shortSha }) {
     const reference = line.split("@")[0];
     const colon = reference.lastIndexOf(":");
     if (colon === -1 && !reference.includes("/")) {
-      add(primary.repository, reference, line);
+      add(primary.registry, primary.repository, reference, line);
       continue;
     }
     if (colon <= reference.lastIndexOf("/")) throw new Error(`Image reference has no tag: ${line}`);
     const { registry, repository } = splitImageReference(reference.slice(0, colon));
-    add(repository, reference.slice(colon + 1), line);
-    if (!hosts.includes(registry)) hosts.push(registry);
+    add(registry, repository, reference.slice(colon + 1), line);
   }
-  if (tags.size === 0) throw new Error("At least one tag is required to push");
-  return {
-    hosts,
-    images: [...tags].flatMap(([repository, names]) =>
-      [...names].map((tag) => `${repository}:${tag}`),
-    ),
-  };
+  if (targets.size === 0) throw new Error("At least one tag is required to push");
+  return new Map([...targets].map(([registry, images]) => [registry, [...images]]));
 }
 
 // Workflow commands end at a newline, so escape a message that may hold one.
@@ -112,19 +107,18 @@ async function pushAll(
   log = console.log,
   gracePeriodMs = GRACE_PERIOD_MS,
 ) {
-  const { hosts, images } = parseTargets({
+  const cloudflareRegistry = (env.CLOUDFLARE_REGISTRY ?? "dkr.tempoxyz.org").trim();
+  const targets = parseTargets({
     image: env.IMAGE,
     rawTags: env.INPUT_TAGS,
     includeShaTag: env.INCLUDE_SHA_TAG === "true",
     shortSha: env.SHORT_SHA,
+    mirrors: [
+      env.DOCKERHUB_REGISTRY ?? "docker.io",
+      cloudflareRegistry,
+      ...String(env.ADDITIONAL_REGISTRIES || "").split(/\r?\n|,/),
+    ],
   });
-  const cloudflareRegistry = (env.CLOUDFLARE_REGISTRY ?? "dkr.tempoxyz.org").trim();
-  const registries = parseRegistries([
-    ...hosts,
-    env.DOCKERHUB_REGISTRY ?? "docker.io",
-    cloudflareRegistry,
-    ...String(env.ADDITIONAL_REGISTRIES || "").split(/\r?\n|,/),
-  ]);
 
   const size = Number(env.CLOUDFLARE_BLOB_CHUNK || "52428800");
   const max = Number(env.CLOUDFLARE_BLOB_MAX || "52428800");
@@ -141,16 +135,19 @@ async function pushAll(
   // Buildx names no reference in the layout, so only the digest finds the image.
   const source = `ocidir://${layoutDir}@${digest}`;
 
-  log(`Pushing ${images.join(", ")} in parallel to: ${registries.join(", ")}`);
+  for (const [registry, images] of targets) log(`Pushing to ${registry}: ${images.join(", ")}`);
 
   // A registry that hangs must not hold up a job whose image is already
-  // published, so the first success starts a deadline for the others.
+  // published, so the first success starts a deadline for the others. regctl
+  // reports no progress, so give a slow one several times as long as that took.
   const deadline = new AbortController();
+  const startedAt = Date.now();
+  let graceMs = gracePeriodMs;
   let timer;
   const succeeded = [];
   const failed = [];
   await Promise.all(
-    registries.map(async (registry) => {
+    [...targets].map(async ([registry, images]) => {
       try {
         await pushToRegistry({
           registry,
@@ -161,10 +158,13 @@ async function pushAll(
           signal: deadline.signal,
         });
         succeeded.push(registry);
-        timer ??= setTimeout(() => deadline.abort(), gracePeriodMs);
+        if (!timer) {
+          graceMs = Math.max(gracePeriodMs, 3 * (Date.now() - startedAt));
+          timer = setTimeout(() => deadline.abort(), graceMs);
+        }
       } catch (error) {
         const detail = deadline.signal.aborted
-          ? `no answer ${Math.round(gracePeriodMs / 60_000)} minutes after another registry finished`
+          ? `not finished ${Math.round(graceMs / 60_000)} minutes after another registry`
           : // regctl logs to stderr too, and ends with the error itself.
             error.stderr?.trim().split("\n").at(-1) || error.message;
         failed.push({ registry, detail });

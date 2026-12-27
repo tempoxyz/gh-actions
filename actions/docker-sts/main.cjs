@@ -139,8 +139,13 @@ async function exchangeSingleTarget({
   const lease = parseResponse(response, "Docker STS exchange");
   const token = lease?.token;
 
-  if (target === "registry" && lease?.target === "registry") {
-    if (typeof token !== "string" || token.length > 16 * 1024 || !jwtPattern.test(token)) {
+  if (target === "registry") {
+    if (
+      lease?.target !== "registry" ||
+      typeof token !== "string" ||
+      token.length > 16 * 1024 ||
+      !jwtPattern.test(token)
+    ) {
       throw new Error("Docker STS response did not contain a valid registry JWT");
     }
     log(`::add-mask::${token}`);
@@ -154,9 +159,6 @@ async function exchangeSingleTarget({
     }
     log(`::add-mask::${leaseId}`);
     appendFileSync(env.GITHUB_STATE, `identity=${policy}\nlease_id=${leaseId}\n`);
-  }
-  if (target === "registry") {
-    throw new Error("Docker STS did not issue a registry JWT");
   }
   if (typeof token !== "string" || !/^dckr_oat_[A-Za-z0-9_-]{1,1024}$/.test(token)) {
     throw new Error("Docker STS response did not contain a valid Docker Hub token");
