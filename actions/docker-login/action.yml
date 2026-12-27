@@ -49,14 +49,14 @@ runs:
     - name: Log in to Docker Hub
       if: inputs.dockerhub-username != '' && inputs.dockerhub-token != ''
       id: dockerhub
-      continue-on-error: ${{ inputs.cloudflare-token != '' }}
+      continue-on-error: ${{ inputs.cloudflare-registry != '' && inputs.cloudflare-token != '' }}
       uses: $/vendor/docker/login-action
       with:
         username: ${{ inputs.dockerhub-username }}
         password: ${{ inputs.dockerhub-token }}
 
     - name: Warn if Docker Hub login failed while fallback registry is configured
-      if: inputs.dockerhub-username != '' && inputs.dockerhub-token != '' && inputs.cloudflare-token != '' && steps.dockerhub.outcome == 'failure'
+      if: inputs.dockerhub-username != '' && inputs.dockerhub-token != '' && inputs.cloudflare-registry != '' && inputs.cloudflare-token != '' && steps.dockerhub.outcome == 'failure'
       shell: bash
       run: echo "::warning title=Docker Login degraded::Docker Hub login failed; continuing with fallback registry."
 

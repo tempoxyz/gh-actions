@@ -2,7 +2,9 @@
 
 Build a container image once with Buildx and push it to all configured registries (Docker Hub and `dkr.tempoxyz.org` by default) in parallel using `regctl` with chunked uploads.
 
-If one or more registries are unavailable during a parallel push, the action emits a warning annotation and succeeds as long as at least one registry receives the image. It fails only if every target registry fails.
+If a registry is unavailable, the action adds a warning annotation and still succeeds as long as one registry receives the image, even if the one that failed is the registry in `image`. It fails only if every registry fails. Once one registry has the image, the others get ten more minutes. A job that then deploys from one registry should check `failed-registries` first.
+
+Every tag goes to every registry. A full reference in `tags` keeps its own repository, and its registry joins the list. Log in to each registry first, with [`docker-login`](../docker-login).
 
 ## Inputs
 
@@ -36,3 +38,21 @@ If one or more registries are unavailable during a parallel push, the action emi
 | `digest` | Image digest (`sha256:...`) |
 | `pushed-registries` | Comma-separated registries that received the image |
 | `failed-registries` | Comma-separated registries that failed during parallel push |
+
+## Usage
+
+```yaml
+- uses: tempoxyz/gh-actions/actions/docker-build-push@<commit-sha>
+  with:
+    context: .
+    image: docker.io/tempoxyz/myapp
+    tags: |
+      docker.io/tempoxyz/myapp:latest
+
+# To push to the image's own registry only:
+- uses: tempoxyz/gh-actions/actions/docker-build-push@<commit-sha>
+  with:
+    context: .
+    image: ghcr.io/tempoxyz/myapp
+    push-all-registries: "false"
+```

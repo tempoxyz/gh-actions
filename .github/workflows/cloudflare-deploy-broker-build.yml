@@ -778,6 +778,7 @@ jobs:
         with:
           policy: ${{ inputs.docker-sts-policy }}
           ttl: 60m
+          target: dockerhub
 
       - name: Log in to Docker Hub with the Docker STS token
         if: ${{ !inputs.check-only && inputs.publish-container-image && inputs.docker-sts-policy != '' }}

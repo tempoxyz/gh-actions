@@ -4,8 +4,8 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const test = require("node:test");
 const {
-  extractTagNames,
   parseRegistries,
+  parseTargets,
   pushAll,
   splitImageReference,
 } = require("./push.cjs");
@@ -35,35 +35,37 @@ test("splitImageReference parses explicit and implicit registries", () => {
 });
 
 test("parseRegistries deduplicates and honors opt-outs", () => {
-  assert.deepEqual(
-    parseRegistries({
-      primaryRegistry: "docker.io",
-      dockerhubRegistry: "docker.io",
-      cloudflareRegistry: "dkr.tempoxyz.org",
-      additionalRegistries: "",
-    }),
-    ["docker.io", "dkr.tempoxyz.org"],
-  );
-  assert.deepEqual(
-    parseRegistries({
-      primaryRegistry: "ghcr.io",
-      dockerhubRegistry: "docker.io",
-      cloudflareRegistry: "",
-      additionalRegistries: "",
-    }),
-    ["ghcr.io", "docker.io"],
-  );
+  assert.deepEqual(parseRegistries(["docker.io", "docker.io", "dkr.tempoxyz.org", ""]), [
+    "docker.io",
+    "dkr.tempoxyz.org",
+  ]);
+  assert.deepEqual(parseRegistries(["ghcr.io", "docker.io", ""]), ["ghcr.io", "docker.io"]);
+  assert.throws(() => parseRegistries(["docker.io/tempoxyz"]), /Invalid registry host/);
 });
 
-test("extractTagNames normalizes full refs and bare tags", () => {
+test("parseTargets keeps each reference's own repository and registry", () => {
   assert.deepEqual(
-    extractTagNames({
-      rawTags: "ghcr.io/tempoxyz/app:latest\ndocker.io/tempoxyz/app:v1.2.3\nedge",
+    parseTargets({
+      image: "docker.io/tempoxyz/app",
+      rawTags:
+        "ghcr.io/tempoxyz/app:latest\ndocker.io/tempoxyz/app:latest\ntempoxyz/other:v1.2.3\nedge",
       includeShaTag: true,
       shortSha: "abc1234",
     }),
-    ["sha-abc1234", "latest", "v1.2.3", "edge"],
+    {
+      hosts: ["docker.io", "ghcr.io"],
+      images: [
+        "tempoxyz/app:sha-abc1234",
+        "tempoxyz/app:latest",
+        "tempoxyz/app:edge",
+        "tempoxyz/other:v1.2.3",
+      ],
+    },
   );
+  const parse = (rawTags) => parseTargets({ image: "docker.io/tempoxyz/app", rawTags });
+  assert.throws(() => parse("tempoxyz/app"), /no tag/);
+  assert.throws(() => parse("bad tag"), /Invalid image tag/);
+  assert.throws(() => parse(""), /At least one tag/);
 });
 
 test("pushAll pushes to Docker Hub and Cloudflare in parallel with chunk limits", async (t) => {
@@ -182,4 +184,50 @@ test("pushAll fails when every target registry is unavailable", async (t) => {
     ),
     /All target registries failed/,
   );
+});
+
+test("pushAll copies the layout by digest", async (t) => {
+  const { dir, output, digest } = createLayout(t);
+  const sources = [];
+  await pushAll(
+    { IMAGE: "docker.io/tempoxyz/myapp", INPUT_TAGS: "v1", OCI_LAYOUT_DIR: dir, GITHUB_OUTPUT: output },
+    async (_bin, args) => {
+      if (args[0] === "image") sources.push(args[3]);
+    },
+    () => {},
+  );
+  assert.deepEqual([...new Set(sources)], [`ocidir://${dir}@${digest}`]);
+});
+
+test("pushAll stops waiting for a registry that hangs once another has the image", async (t) => {
+  const { dir, output } = createLayout(t);
+  const logs = [];
+  const result = await pushAll(
+    { IMAGE: "docker.io/tempoxyz/myapp", INPUT_TAGS: "v1", OCI_LAYOUT_DIR: dir, GITHUB_OUTPUT: output },
+    (_bin, args, { signal }) =>
+      args[0] === "image" && args[4].startsWith("docker.io/")
+        ? new Promise((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(new Error("aborted")));
+          })
+        : Promise.resolve(),
+    (msg) => logs.push(msg),
+    10,
+  );
+  assert.deepEqual(result.succeeded, ["dkr.tempoxyz.org"]);
+  assert.match(logs.at(-1), /^::warning .*docker\.io: no answer/);
+});
+
+test("pushAll reports regctl's final error line", async (t) => {
+  const { dir, output } = createLayout(t);
+  const logs = [];
+  await pushAll(
+    { IMAGE: "docker.io/tempoxyz/myapp", INPUT_TAGS: "v1", OCI_LAYOUT_DIR: dir, GITHUB_OUTPUT: output },
+    async (_bin, args) => {
+      if (args[0] === "image" && args[4].startsWith("docker.io/")) {
+        throw Object.assign(new Error("failed"), { stderr: "level=WARN msg=retrying\n503 % full\n" });
+      }
+    },
+    (msg) => logs.push(msg),
+  );
+  assert.match(logs.at(-1), /docker\.io: 503 %25 full\)/);
 });

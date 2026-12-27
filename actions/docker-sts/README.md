@@ -1,16 +1,24 @@
 # Docker STS
 
 Exchange the job's GitHub Actions OIDC token for a short-lived Docker Hub
-organization access token. The job needs `permissions: id-token: write` and a
+organization access token and a short-lived JWT for `dkr.tempoxyz.org`. The job needs `permissions: id-token: write` and a
 matching [Docker STS policy](https://github.com/tempoxyz/docker-sts#policies).
 
 | Input | Description | Required | Default |
 |-------|-------------|----------|---------|
 | `policy` | Docker STS policy name | Yes | |
 | `ttl` | Requested lifetime in minutes, from `5m` to `60m`. The policy may cap it. | No | `15m` |
+| `target` | `all`, `dockerhub` or `registry` (`dkr.tempoxyz.org`) | No | `all` |
 
-The action returns one output, `token`. Use it as the Docker Hub password with
-`tempoxyz` as the username.
+| Output | Description |
+|--------|-------------|
+| `token` | Docker Hub password, for the username `tempoxyz` |
+| `registry-token` | `dkr.tempoxyz.org` password, for any username |
+| `dockerhub-available`, `registry-available` | `true` if that credential was issued |
+
+With `target: all`, the step warns if one credential can't be issued, leaves its
+output empty, and fails only if neither can. A job that needs Docker Hub in
+particular should set `target: dockerhub`, so that it fails here.
 
 Transient failures while fetching the GitHub Actions OIDC token (network errors,
 timeouts, HTTP 408/425/429, or 5xx responses) are retried with backoff before
@@ -49,6 +57,7 @@ steps:
       ghcr-token: ${{ github.token }}
       dockerhub-username: tempoxyz
       dockerhub-token: ${{ steps.docker-sts.outputs.token }}
+      cloudflare-token: ${{ steps.docker-sts.outputs.registry-token }}
 ```
 
 ## GitHub Enterprise Server
