@@ -335,3 +335,95 @@ test("uses the runner's Enterprise Server OIDC URL for exchange and lease releas
   assert.equal(action.calls[1].headers.authorization, `Bearer ${jwt}`);
   assert.equal(action.calls[3].headers.authorization, "Bearer fresh.payload.signature");
 });
+
+test("target=registry mints a masked registry JWT without state or lease cleanup", async (t) => {
+  const regJwt = "regHeader.regPayload.regSig";
+  const action = setup(t, [ok({ value: jwt }), ok({ token: regJwt, username: "jwt", target: "registry" })], {
+    INPUT_TARGET: "registry",
+  });
+  await action.run();
+
+  const exchangeReq = new URL(action.calls[1].url);
+  assert.equal(exchangeReq.searchParams.get("target"), "registry");
+  assert.equal(action.state(), "");
+  assert.match(action.output(), /registry-token=regHeader\.regPayload\.regSig/);
+  assert.match(action.output(), /registry-available=true/);
+  assert.match(action.output(), /dockerhub-available=false/);
+  assert.ok(action.masks.includes(`::add-mask::${regJwt}`));
+});
+
+test("target=all requests both targets in parallel and gracefully degrades when Docker Hub is down", async (t) => {
+  const regJwt = "regHeader.regPayload.regSig";
+  const dir = mkdtempSync(join(tmpdir(), "docker-sts-all-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const output = join(dir, "output");
+  const state = join(dir, "state");
+  writeFileSync(output, "");
+  writeFileSync(state, "");
+  const logs = [];
+
+  const send = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "oidc.example") return ok({ value: jwt });
+    if (parsed.searchParams.get("target") === "registry") {
+      return ok({ token: regJwt, username: "jwt", target: "registry" });
+    }
+    return { status: 502, body: JSON.stringify({ error: "Docker Hub login failed (503)" }) };
+  };
+
+  await exchange(
+    {
+      INPUT_POLICY: "publish-image",
+      INPUT_TTL: "15m",
+      INPUT_TARGET: "all",
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "req-token",
+      GITHUB_OUTPUT: output,
+      GITHUB_STATE: state,
+      GITHUB_REPOSITORY_OWNER_ID: "211589300",
+    },
+    send,
+    (msg) => logs.push(msg),
+    async () => {},
+  );
+
+  const outText = readFileSync(output, "utf8");
+  assert.match(outText, /token=$/m);
+  assert.match(outText, /registry-token=regHeader\.regPayload\.regSig/);
+  assert.match(outText, /dockerhub-available=false/);
+  assert.match(outText, /registry-available=true/);
+  assert.ok(logs.some((line) => line.startsWith("::warning title=Docker STS degraded::")));
+});
+
+test("target=all fails when both Docker Hub and registry targets fail", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "docker-sts-all-fail-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const output = join(dir, "output");
+  const state = join(dir, "state");
+  writeFileSync(output, "");
+  writeFileSync(state, "");
+
+  const send = async (url) => {
+    if (new URL(url).hostname === "oidc.example") return ok({ value: jwt });
+    return { status: 502, body: JSON.stringify({ error: "upstream unavailable" }) };
+  };
+
+  await assert.rejects(
+    exchange(
+      {
+        INPUT_POLICY: "publish-image",
+        INPUT_TTL: "15m",
+        INPUT_TARGET: "all",
+        ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token",
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "req-token",
+        GITHUB_OUTPUT: output,
+        GITHUB_STATE: state,
+        GITHUB_REPOSITORY_OWNER_ID: "211589300",
+      },
+      send,
+      () => {},
+      async () => {},
+    ),
+    /All Docker STS targets failed/,
+  );
+});

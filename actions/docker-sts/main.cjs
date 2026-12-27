@@ -7,6 +7,8 @@ const host = "dkr-sts.tempoxyz.org";
 const policyPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const leaseIdPattern = new RegExp(`^${uuid}\\.${uuid}$`, "i");
+const jwtPattern = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+const VALID_TARGETS = new Set(["all", "dockerhub", "registry"]);
 // Docker STS marks a refusal retryable only when Docker Hub cannot have
 // issued a token, so another exchange cannot leave a second one behind.
 const MAX_EXCHANGE_RETRIES = 3;
@@ -14,9 +16,12 @@ const MIN_RETRY_DELAY_MS = 5_000;
 const MAX_RETRY_DELAY_MS = 60_000;
 const EXCHANGE_RETRY_BUDGET_MS = 180_000;
 
-function exchangeUrl(policy) {
+function exchangeUrl(policy, target) {
   const url = new URL(`https://${host}/sts/exchange`);
   url.searchParams.set("identity", policy);
+  if (target && target !== "dockerhub") {
+    url.searchParams.set("target", target);
+  }
   return url;
 }
 
@@ -81,53 +86,26 @@ async function githubOidc(env, send, log) {
     throw new Error(`GitHub OIDC request failed: ${error.message}`, { cause: error });
   }
   const oidc = parseResponse(oidcResponse, "GitHub OIDC request")?.value;
-  if (
-    typeof oidc !== "string" ||
-    oidc.length > 16 * 1024 ||
-    !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(oidc)
-  ) {
+  if (typeof oidc !== "string" || oidc.length > 16 * 1024 || !jwtPattern.test(oidc)) {
     throw new Error("GitHub OIDC response did not contain a valid token");
   }
   log(`::add-mask::${oidc}`);
   return oidc;
 }
 
-async function exchange(
-  env = process.env,
-  send = request,
-  log = console.log,
-  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-  { now = Date.now, random = Math.random } = {},
-) {
-  requireCallerOrg("docker-sts", env);
-  const policy = env.INPUT_POLICY || "";
-  if (!policyPattern.test(policy)) {
-    throw new Error(
-      "policy must be a Docker STS policy name (lowercase letters, digits, underscores, or hyphens)",
-    );
-  }
-
-  const ttl = env.INPUT_TTL || "15m";
-  const minutes = Number(/^(\d{1,3})m$/.exec(ttl)?.[1]);
-  if (!Number.isInteger(minutes) || minutes < 5 || minutes > 60) {
-    throw new Error("ttl must be between 5m and 60m");
-  }
-  if (!env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is unavailable");
-  if (!env.GITHUB_STATE) throw new Error("GITHUB_STATE is unavailable");
-
-  const oidc = await githubOidc(
-    env,
-    (oidcUrl, options) =>
-      retry((timeoutMs) => send(oidcUrl, { ...options, timeoutMs }), {
-        label: "GitHub OIDC request",
-        isTransient: (response) => isTransientStatus(response.status),
-        now,
-        sleep,
-        random,
-      }),
-    log,
-  );
-  const url = exchangeUrl(policy);
+async function exchangeSingleTarget({
+  policy,
+  ttl,
+  target,
+  oidc,
+  env,
+  send,
+  log,
+  sleep,
+  now,
+  random,
+}) {
+  const url = exchangeUrl(policy, target);
   url.searchParams.set("ttl", ttl);
   // A failed response can follow a successful mint, so repeat the exchange
   // only when the STS says no token was issued. A request error is final.
@@ -160,6 +138,15 @@ async function exchange(
   }
   const lease = parseResponse(response, "Docker STS exchange");
   const token = lease?.token;
+
+  if (target === "registry") {
+    if (typeof token !== "string" || token.length > 16 * 1024 || !jwtPattern.test(token)) {
+      throw new Error("Docker STS response did not contain a valid registry JWT");
+    }
+    log(`::add-mask::${token}`);
+    return { token };
+  }
+
   const leaseId = lease?.lease_id;
   if (leaseId !== undefined) {
     if (typeof leaseId !== "string" || !leaseIdPattern.test(leaseId)) {
@@ -172,10 +159,149 @@ async function exchange(
     throw new Error("Docker STS response did not contain a valid Docker Hub token");
   }
   if (leaseId === undefined) {
-    log("::warning title=Docker STS cleanup::Docker STS returned no lease ID. The token will expire at its original deadline.");
+    log(
+      "::warning title=Docker STS cleanup::Docker STS returned no lease ID. The token will expire at its original deadline.",
+    );
   }
   log(`::add-mask::${token}`);
-  appendFileSync(env.GITHUB_OUTPUT, `token=${token}\n`);
+  return { token };
+}
+
+async function exchange(
+  env = process.env,
+  send = request,
+  log = console.log,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  { now = Date.now, random = Math.random } = {},
+) {
+  requireCallerOrg("docker-sts", env);
+  const policy = env.INPUT_POLICY || "";
+  if (!policyPattern.test(policy)) {
+    throw new Error(
+      "policy must be a Docker STS policy name (lowercase letters, digits, underscores, or hyphens)",
+    );
+  }
+
+  const ttl = env.INPUT_TTL || "15m";
+  const minutes = Number(/^(\d{1,3})m$/.exec(ttl)?.[1]);
+  if (!Number.isInteger(minutes) || minutes < 5 || minutes > 60) {
+    throw new Error("ttl must be between 5m and 60m");
+  }
+
+  const target = (env.INPUT_TARGET || "dockerhub").trim();
+  if (!VALID_TARGETS.has(target)) {
+    throw new Error("target must be one of: all, dockerhub, registry");
+  }
+
+  if (!env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is unavailable");
+  if (target !== "registry" && !env.GITHUB_STATE) throw new Error("GITHUB_STATE is unavailable");
+
+  const oidc = await githubOidc(
+    env,
+    (oidcUrl, options) =>
+      retry((timeoutMs) => send(oidcUrl, { ...options, timeoutMs }), {
+        label: "GitHub OIDC request",
+        isTransient: (response) => isTransientStatus(response.status),
+        now,
+        sleep,
+        random,
+      }),
+    log,
+  );
+
+  if (target === "dockerhub") {
+    const result = await exchangeSingleTarget({
+      policy,
+      ttl,
+      target: "dockerhub",
+      oidc,
+      env,
+      send,
+      log,
+      sleep,
+      now,
+      random,
+    });
+    appendFileSync(env.GITHUB_OUTPUT, `token=${result.token}\n`);
+    return;
+  }
+
+  if (target === "registry") {
+    const result = await exchangeSingleTarget({
+      policy,
+      ttl,
+      target: "registry",
+      oidc,
+      env,
+      send,
+      log,
+      sleep,
+      now,
+      random,
+    });
+    appendFileSync(
+      env.GITHUB_OUTPUT,
+      `token=\nregistry-token=${result.token}\ndockerhub-available=false\nregistry-available=true\n`,
+    );
+    return;
+  }
+
+  // target === "all": request both Docker Hub and dkr.tempoxyz.org in parallel.
+  // Degrade gracefully with a warning annotation if one target is unavailable,
+  // and fail only if both targets fail.
+  const [hubResult, registryResult] = await Promise.allSettled([
+    exchangeSingleTarget({
+      policy,
+      ttl,
+      target: "dockerhub",
+      oidc,
+      env,
+      send,
+      log,
+      sleep,
+      now,
+      random,
+    }),
+    exchangeSingleTarget({
+      policy,
+      ttl,
+      target: "registry",
+      oidc,
+      env,
+      send,
+      log,
+      sleep,
+      now,
+      random,
+    }),
+  ]);
+
+  const hubOk = hubResult.status === "fulfilled";
+  const regOk = registryResult.status === "fulfilled";
+
+  if (!hubOk && !regOk) {
+    throw new Error(
+      `All Docker STS targets failed (dockerhub: ${hubResult.reason?.message || hubResult.reason}; registry: ${registryResult.reason?.message || registryResult.reason})`,
+    );
+  }
+  if (!hubOk) {
+    log(
+      `::warning title=Docker STS degraded::Docker Hub credential exchange failed (${hubResult.reason?.message || hubResult.reason}); continuing with dkr.tempoxyz.org JWT.`,
+    );
+  }
+  if (!regOk) {
+    log(
+      `::warning title=Docker STS degraded::dkr.tempoxyz.org JWT exchange failed (${registryResult.reason?.message || registryResult.reason}); continuing with Docker Hub token.`,
+    );
+  }
+
+  appendFileSync(
+    env.GITHUB_OUTPUT,
+    `token=${hubOk ? hubResult.value.token : ""}\n` +
+      `registry-token=${regOk ? registryResult.value.token : ""}\n` +
+      `dockerhub-available=${hubOk ? "true" : "false"}\n` +
+      `registry-available=${regOk ? "true" : "false"}\n`,
+  );
 }
 
 if (require.main === module) {

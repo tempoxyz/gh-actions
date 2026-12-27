@@ -1,5 +1,5 @@
 name: "Docker Build & Push"
-description: "Build and push a Docker image to a container registry"
+description: "Build a Docker image and push it to all configured registries (Docker Hub + dkr.tempoxyz.org) in parallel with chunked uploads and graceful degradation"
 
 inputs:
   context:
@@ -10,7 +10,7 @@ inputs:
     required: false
     default: ""
   image:
-    description: "Full image name (e.g. ghcr.io/tempoxyz/myapp)"
+    description: "Full image name (e.g. docker.io/tempoxyz/myapp or ghcr.io/tempoxyz/myapp)"
     required: true
   tags:
     description: "Additional tags (newline-separated). sha-<short> is added automatically."
@@ -32,6 +32,30 @@ inputs:
     description: "Push the image"
     required: false
     default: "true"
+  push-all-registries:
+    description: "Push to all registries (primary + Docker Hub + Cloudflare fallback) in parallel using regctl. Set to false to opt out and push only to the primary image registry."
+    required: false
+    default: "true"
+  dockerhub-registry:
+    description: "Docker Hub registry host to include in parallel pushes (set to empty string to opt out)"
+    required: false
+    default: "docker.io"
+  cloudflare-registry:
+    description: "Cloudflare fallback registry host to include in parallel pushes (set to empty string to opt out)"
+    required: false
+    default: "dkr.tempoxyz.org"
+  cloudflare-blob-chunk:
+    description: "Chunk size in bytes for chunked blob uploads to the Cloudflare registry (default 50 MiB)"
+    required: false
+    default: "52428800"
+  cloudflare-blob-max:
+    description: "Monolithic blob size limit in bytes before chunking to the Cloudflare registry (default 50 MiB)"
+    required: false
+    default: "52428800"
+  additional-registries:
+    description: "Optional newline- or comma-separated extra registry hosts to push to in parallel"
+    required: false
+    default: ""
   build-args:
     description: "Build arguments (newline-separated KEY=VALUE)"
     required: false
@@ -59,7 +83,13 @@ outputs:
     value: ${{ steps.shortsha.outputs.shortsha }}
   digest:
     description: "Image digest"
-    value: ${{ steps.build.outputs.digest }}
+    value: ${{ inputs.push == 'true' && inputs.push-all-registries == 'true' && steps.push.outputs.digest || steps.build.outputs.digest }}
+  pushed-registries:
+    description: "Comma-separated list of registries that received the image"
+    value: ${{ steps.push.outputs.pushed-registries }}
+  failed-registries:
+    description: "Comma-separated list of registries that failed during parallel push"
+    value: ${{ steps.push.outputs.failed-registries }}
 
 runs:
   using: "composite"
@@ -92,8 +122,9 @@ runs:
     - name: Set up Docker Buildx
       uses: $/vendor/docker/setup-buildx-action
 
-    - name: Build and push
+    - name: Build and push (single registry or build-only)
       id: build
+      if: inputs.push != 'true' || inputs.push-all-registries != 'true'
       uses: $/vendor/docker/build-push-action
       with:
         context: ${{ inputs.context }}
@@ -107,3 +138,71 @@ runs:
         cache-from: ${{ inputs.cache-from }}
         cache-to: ${{ inputs.cache-to }}
         provenance: ${{ inputs.provenance }}
+
+    - name: Prepare OCI export directory
+      id: oci
+      if: inputs.push == 'true' && inputs.push-all-registries == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/docker-build-push-oci.XXXXXX")"
+        mkdir -p "$dir/layout"
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+    - name: Build to OCI layout
+      if: inputs.push == 'true' && inputs.push-all-registries == 'true'
+      uses: $/vendor/docker/build-push-action
+      with:
+        context: ${{ inputs.context }}
+        file: ${{ inputs.file }}
+        push: false
+        platforms: ${{ inputs.platforms }}
+        labels: ${{ inputs.labels }}
+        build-args: ${{ inputs.build-args }}
+        target: ${{ inputs.target }}
+        cache-from: ${{ inputs.cache-from }}
+        cache-to: ${{ inputs.cache-to }}
+        provenance: ${{ inputs.provenance }}
+        outputs: type=oci,dest=${{ steps.oci.outputs.dir }}/image.tar
+
+    - name: Unpack OCI layout
+      if: inputs.push == 'true' && inputs.push-all-registries == 'true'
+      shell: bash
+      env:
+        OCI_DIR: ${{ steps.oci.outputs.dir }}
+      run: |
+        set -euo pipefail
+        tar -xf "$OCI_DIR/image.tar" -C "$OCI_DIR/layout"
+        rm -f "$OCI_DIR/image.tar"
+
+    - name: Setup regctl
+      if: inputs.push == 'true' && inputs.push-all-registries == 'true'
+      uses: $/actions/setup-regctl
+      with:
+        registry: ${{ inputs.cloudflare-registry }}
+        blob-chunk: ${{ inputs.cloudflare-blob-chunk }}
+        blob-max: ${{ inputs.cloudflare-blob-max }}
+
+    - name: Push to registries in parallel
+      id: push
+      if: inputs.push == 'true' && inputs.push-all-registries == 'true'
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        INCLUDE_SHA_TAG: ${{ inputs.include-sha-tag }}
+        INPUT_TAGS: ${{ inputs.tags }}
+        SHORT_SHA: ${{ steps.shortsha.outputs.shortsha }}
+        DOCKERHUB_REGISTRY: ${{ inputs.dockerhub-registry }}
+        CLOUDFLARE_REGISTRY: ${{ inputs.cloudflare-registry }}
+        CLOUDFLARE_BLOB_CHUNK: ${{ inputs.cloudflare-blob-chunk }}
+        CLOUDFLARE_BLOB_MAX: ${{ inputs.cloudflare-blob-max }}
+        ADDITIONAL_REGISTRIES: ${{ inputs.additional-registries }}
+        OCI_LAYOUT_DIR: ${{ steps.oci.outputs.dir }}/layout
+      run: node "$GITHUB_ACTION_PATH/push.cjs"
+
+    - name: Clean up OCI export directory
+      if: always() && steps.oci.outputs.dir != ''
+      shell: bash
+      env:
+        OCI_DIR: ${{ steps.oci.outputs.dir }}
+      run: rm -rf "$OCI_DIR"

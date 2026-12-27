@@ -8,9 +8,10 @@ Reusable GitHub Actions for the Tempo organization.
 |--------|-------------|
 | [`osv-scanner-action`](actions/osv-scanner-action) | Scan dependencies and compare vulnerabilities with OSV |
 | [`jactionlint`](actions/jactionlint) | Lint GitHub Actions workflows with the attested jactionlint release
-| [`docker-login`](actions/docker-login) | Log in to GHCR and optionally Docker Hub
-| [`docker-sts`](actions/docker-sts) | Exchange GitHub OIDC tokens for short-lived Docker Hub tokens
-| [`docker-build-push`](actions/docker-build-push) | Build and push Docker images
+| [`docker-login`](actions/docker-login) | Log in to GHCR, Docker Hub, and `dkr.tempoxyz.org`
+| [`docker-sts`](actions/docker-sts) | Exchange GitHub OIDC tokens for short-lived Docker Hub tokens and `dkr.tempoxyz.org` JWTs
+| [`docker-build-push`](actions/docker-build-push) | Build and push Docker images to all configured registries in parallel using `regctl`
+| [`setup-regctl`](actions/setup-regctl) | Install a checksum-verified `regctl` binary and configure registry upload chunk limits
 | [`docker-metadata-tags`](actions/docker-metadata-tags) | Standard Tempo Docker tagging strategy
 | [`cosign-sign`](actions/cosign-sign) | Sign container images with cosign
 | [`publish-event`](actions/publish-event) | POST webhook events to downstream systems

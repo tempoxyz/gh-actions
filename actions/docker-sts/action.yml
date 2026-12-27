@@ -1,5 +1,5 @@
 name: "Docker STS"
-description: "Exchange a GitHub Actions OIDC token for a short-lived Docker Hub token"
+description: "Exchange a GitHub Actions OIDC token for short-lived Docker Hub and dkr.tempoxyz.org credentials"
 
 inputs:
   policy:
@@ -9,10 +9,20 @@ inputs:
     description: "Requested token lifetime in minutes (5m to 60m)"
     required: false
     default: "15m"
+  target:
+    description: "Credential target: all (default, Docker Hub + dkr.tempoxyz.org in parallel with graceful degradation), dockerhub, or registry"
+    required: false
+    default: "all"
 
 outputs:
   token:
-    description: "Masked Docker Hub organization access token"
+    description: "Masked Docker Hub organization access token (empty if Docker Hub was unavailable or opted out)"
+  registry-token:
+    description: "Masked ES256 JWT for dkr.tempoxyz.org (empty if registry target was unavailable or opted out)"
+  dockerhub-available:
+    description: "Whether a Docker Hub token was issued (true or false)"
+  registry-available:
+    description: "Whether a dkr.tempoxyz.org JWT was issued (true or false)"
 
 runs:
   using: "node24"

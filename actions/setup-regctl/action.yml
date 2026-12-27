@@ -1,0 +1,86 @@
+name: "Setup regctl"
+description: "Install a checksum-verified regctl release and optionally configure registry chunk upload limits"
+
+inputs:
+  version:
+    description: "regclient release tag (e.g. v0.12.1). Must match a pinned version with embedded checksums."
+    required: false
+    default: "v0.12.1"
+  registry:
+    description: "Optional registry host to configure with custom blob chunk limits (e.g. dkr.tempoxyz.org)"
+    required: false
+    default: "dkr.tempoxyz.org"
+  blob-chunk:
+    description: "Chunk size in bytes for chunked blob uploads (default 50 MiB)"
+    required: false
+    default: "52428800"
+  blob-max:
+    description: "Maximum monolithic blob size in bytes before switching to chunked uploads (default 50 MiB)"
+    required: false
+    default: "52428800"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install regctl
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: | # zizmor: ignore[github-env] INSTALL_DIR is created under RUNNER_TEMP, not derived from user input.
+        set -euo pipefail
+        if [ "$VERSION" != "v0.12.1" ]; then
+          echo "::error::setup-regctl only supports pinned release v0.12.1"
+          exit 1
+        fi
+
+        OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+        case "$(uname -m)" in
+          x86_64|amd64) ARCH=amd64 ;;
+          aarch64|arm64) ARCH=arm64 ;;
+          *) echo "::error::setup-regctl: unsupported architecture $(uname -m)"; exit 1 ;;
+        esac
+
+        ASSET="regctl-${OS}-${ARCH}"
+        case "$ASSET" in
+          regctl-linux-amd64)  EXPECTED_SHA256="8dce4cda2c628b0eda89665f7dbaf7fbbeeef0a9cd4b248a31d310ecad447fe6" ;;
+          regctl-linux-arm64)  EXPECTED_SHA256="b26f2e3dfee27037291766f2b43ad5f7d83f2799bc8829e35b3899ea91f4b3ad" ;;
+          regctl-darwin-amd64) EXPECTED_SHA256="65baac3922477fd7c2d50bc67c1c983deec789c9da96e30d521b1ddaf52eb7f7" ;;
+          regctl-darwin-arm64) EXPECTED_SHA256="99c705ee27a8efedda3563252348c220562343c46d994505bf8b1a44018620f9" ;;
+          *) echo "::error::setup-regctl: unsupported platform ${OS}/${ARCH}"; exit 1 ;;
+        esac
+
+        BASE_URL="https://github.com/regclient/regclient/releases/download/${VERSION}"
+        INSTALL_DIR="${RUNNER_TEMP:-/tmp}/regctl-bin"
+        mkdir -p "$INSTALL_DIR"
+
+        bash "$GITHUB_ACTION_PATH/../_shared/download-github-release.sh" "$BASE_URL/$ASSET" "$INSTALL_DIR/regctl"
+        printf '%s  %s\n' "$EXPECTED_SHA256" "$INSTALL_DIR/regctl" | sha256sum -c -
+        chmod +x "$INSTALL_DIR/regctl"
+        echo "$INSTALL_DIR" >> "$GITHUB_PATH"
+
+    - name: Configure registry upload chunk limits
+      if: inputs.registry != ''
+      shell: bash
+      env:
+        REGISTRY: ${{ inputs.registry }}
+        BLOB_CHUNK: ${{ inputs.blob-chunk }}
+        BLOB_MAX: ${{ inputs.blob-max }}
+      run: |
+        set -euo pipefail
+        if ! [[ "$REGISTRY" =~ ^[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+          echo "::error::setup-regctl: invalid registry host '$REGISTRY'"
+          exit 1
+        fi
+        if ! [[ "$BLOB_CHUNK" =~ ^[0-9]+$ ]] || [ "$BLOB_CHUNK" -lt 5242880 ]; then
+          echo "::error::setup-regctl: blob-chunk must be an integer >= 5242880 (5 MiB)"
+          exit 1
+        fi
+        if ! [[ "$BLOB_MAX" =~ ^(-1|[0-9]+)$ ]]; then
+          echo "::error::setup-regctl: blob-max must be -1 or a non-negative integer"
+          exit 1
+        fi
+        regctl registry set "$REGISTRY" --blob-chunk "$BLOB_CHUNK" --blob-max "$BLOB_MAX" --skip-check
+
+    - name: Show regctl version
+      shell: bash
+      run: regctl version

@@ -1,10 +1,11 @@
 name: "Docker Login"
-description: "Log in to GHCR and optionally Docker Hub"
+description: "Log in to GHCR, Docker Hub, and dkr.tempoxyz.org (with optional regctl chunk configuration)"
 
 inputs:
   ghcr-token:
-    description: "GitHub token for GHCR login"
-    required: true
+    description: "GitHub token for GHCR login (if omitted, GHCR login is skipped)"
+    required: false
+    default: ""
   dockerhub-username:
     description: "Docker Hub username (if omitted, Docker Hub login is skipped)"
     required: false
@@ -13,12 +14,33 @@ inputs:
     description: "Docker Hub token"
     required: false
     default: ""
+  cloudflare-registry:
+    description: "Cloudflare fallback registry hostname"
+    required: false
+    default: "dkr.tempoxyz.org"
+  cloudflare-username:
+    description: "Username for Cloudflare fallback registry login"
+    required: false
+    default: "jwt"
+  cloudflare-token:
+    description: "Short-lived JWT for Cloudflare fallback registry (from docker-sts target=registry/all or GitHub OIDC)"
+    required: false
+    default: ""
+  cloudflare-blob-chunk:
+    description: "Chunk size in bytes for regctl uploads to the Cloudflare registry (default 50 MiB)"
+    required: false
+    default: "52428800"
+  cloudflare-blob-max:
+    description: "Monolithic blob size limit in bytes before regctl switches to chunked uploads (default 50 MiB)"
+    required: false
+    default: "52428800"
 
 runs:
   using: "composite"
   steps:
     - name: Log in to GHCR
-      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      if: inputs.ghcr-token != ''
+      uses: $/vendor/docker/login-action
       with:
         registry: ghcr.io
         username: ${{ github.actor }}
@@ -26,7 +48,42 @@ runs:
 
     - name: Log in to Docker Hub
       if: inputs.dockerhub-username != '' && inputs.dockerhub-token != ''
-      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      id: dockerhub
+      continue-on-error: ${{ inputs.cloudflare-token != '' }}
+      uses: $/vendor/docker/login-action
       with:
         username: ${{ inputs.dockerhub-username }}
         password: ${{ inputs.dockerhub-token }}
+
+    - name: Warn if Docker Hub login failed while fallback registry is configured
+      if: inputs.dockerhub-username != '' && inputs.dockerhub-token != '' && inputs.cloudflare-token != '' && steps.dockerhub.outcome == 'failure'
+      shell: bash
+      run: echo "::warning title=Docker Login degraded::Docker Hub login failed; continuing with fallback registry."
+
+    - name: Log in to Cloudflare fallback registry
+      if: inputs.cloudflare-registry != '' && inputs.cloudflare-token != ''
+      id: cloudflare
+      continue-on-error: ${{ inputs.dockerhub-username != '' && inputs.dockerhub-token != '' && steps.dockerhub.outcome == 'success' }}
+      uses: $/vendor/docker/login-action
+      with:
+        registry: ${{ inputs.cloudflare-registry }}
+        username: ${{ inputs.cloudflare-username }}
+        password: ${{ inputs.cloudflare-token }}
+
+    - name: Warn if Cloudflare registry login failed while Docker Hub succeeded
+      if: inputs.cloudflare-registry != '' && inputs.cloudflare-token != '' && inputs.dockerhub-username != '' && inputs.dockerhub-token != '' && steps.dockerhub.outcome == 'success' && steps.cloudflare.outcome == 'failure'
+      shell: bash
+      run: echo "::warning title=Docker Login degraded::Cloudflare fallback registry login failed; continuing with Docker Hub."
+
+    - name: Configure regctl chunk limits for Cloudflare registry
+      if: inputs.cloudflare-registry != '' && inputs.cloudflare-token != '' && steps.cloudflare.outcome == 'success'
+      shell: bash
+      env:
+        REGISTRY: ${{ inputs.cloudflare-registry }}
+        BLOB_CHUNK: ${{ inputs.cloudflare-blob-chunk }}
+        BLOB_MAX: ${{ inputs.cloudflare-blob-max }}
+      run: |
+        set -euo pipefail
+        if command -v regctl >/dev/null 2>&1; then
+          regctl registry set "$REGISTRY" --blob-chunk "$BLOB_CHUNK" --blob-max "$BLOB_MAX" --skip-check
+        fi
