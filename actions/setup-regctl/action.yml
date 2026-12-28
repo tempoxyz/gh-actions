@@ -11,13 +11,17 @@ inputs:
     required: false
     default: "dkr.tempoxyz.org"
   blob-chunk:
-    description: "Chunk size in bytes for chunked blob uploads (default 50 MiB)"
+    description: "Chunk size in bytes for chunked blob uploads (default 95 MiB)"
     required: false
-    default: "52428800"
+    default: "99614720"
   blob-max:
-    description: "Maximum monolithic blob size in bytes before switching to chunked uploads (default 50 MiB)"
+    description: "Maximum monolithic blob size in bytes before switching to chunked uploads (default 95 MiB)"
     required: false
-    default: "52428800"
+    default: "99614720"
+  req-concurrent:
+    description: "Maximum concurrent requests per registry (default 6)"
+    required: false
+    default: "6"
 
 runs:
   using: "composite"
@@ -65,6 +69,7 @@ runs:
         REGISTRY: ${{ inputs.registry }}
         BLOB_CHUNK: ${{ inputs.blob-chunk }}
         BLOB_MAX: ${{ inputs.blob-max }}
+        REQ_CONCURRENT: ${{ inputs.req-concurrent }}
       run: |
         set -euo pipefail
         if ! [[ "$REGISTRY" =~ ^[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
@@ -79,7 +84,11 @@ runs:
           echo "::error::setup-regctl: blob-max must be -1 or a non-negative integer"
           exit 1
         fi
-        regctl registry set "$REGISTRY" --blob-chunk "$BLOB_CHUNK" --blob-max "$BLOB_MAX" --skip-check
+        if ! [[ "$REQ_CONCURRENT" =~ ^[0-9]+$ ]] || [ "$REQ_CONCURRENT" -lt 1 ]; then
+          echo "::error::setup-regctl: req-concurrent must be an integer >= 1"
+          exit 1
+        fi
+        regctl registry set "$REGISTRY" --blob-chunk "$BLOB_CHUNK" --blob-max "$BLOB_MAX" --req-concurrent "$REQ_CONCURRENT" --skip-check
 
     - name: Show regctl version
       shell: bash

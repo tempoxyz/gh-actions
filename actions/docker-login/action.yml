@@ -27,13 +27,17 @@ inputs:
     required: false
     default: ""
   cloudflare-blob-chunk:
-    description: "Chunk size in bytes for regctl uploads to the Cloudflare registry (default 50 MiB)"
+    description: "Chunk size in bytes for regctl uploads to the Cloudflare registry (default 95 MiB)"
     required: false
-    default: "52428800"
+    default: "99614720"
   cloudflare-blob-max:
-    description: "Monolithic blob size limit in bytes before regctl switches to chunked uploads (default 50 MiB)"
+    description: "Monolithic blob size limit in bytes before regctl switches to chunked uploads (default 95 MiB)"
     required: false
-    default: "52428800"
+    default: "99614720"
+  cloudflare-req-concurrent:
+    description: "Maximum concurrent regctl requests for the Cloudflare registry (default 6)"
+    required: false
+    default: "6"
 
 runs:
   using: "composite"
@@ -82,8 +86,9 @@ runs:
         REGISTRY: ${{ inputs.cloudflare-registry }}
         BLOB_CHUNK: ${{ inputs.cloudflare-blob-chunk }}
         BLOB_MAX: ${{ inputs.cloudflare-blob-max }}
+        REQ_CONCURRENT: ${{ inputs.cloudflare-req-concurrent }}
       run: |
         set -euo pipefail
         if command -v regctl >/dev/null 2>&1; then
-          regctl registry set "$REGISTRY" --blob-chunk "$BLOB_CHUNK" --blob-max "$BLOB_MAX" --skip-check
+          regctl registry set "$REGISTRY" --blob-chunk "$BLOB_CHUNK" --blob-max "$BLOB_MAX" --req-concurrent "$REQ_CONCURRENT" --skip-check
         fi

@@ -86,8 +86,9 @@ test("pushAll pushes to Docker Hub and Cloudflare in parallel with chunk limits"
       SHORT_SHA: "1234567",
       DOCKERHUB_REGISTRY: "docker.io",
       CLOUDFLARE_REGISTRY: "dkr.tempoxyz.org",
-      CLOUDFLARE_BLOB_CHUNK: "52428800",
-      CLOUDFLARE_BLOB_MAX: "52428800",
+      CLOUDFLARE_BLOB_CHUNK: "99614720",
+      CLOUDFLARE_BLOB_MAX: "99614720",
+      REQ_CONCURRENT: "6",
       OCI_LAYOUT_DIR: dir,
       GITHUB_OUTPUT: output,
     },
@@ -99,19 +100,26 @@ test("pushAll pushes to Docker Hub and Cloudflare in parallel with chunk limits"
   assert.deepEqual(result.succeeded, ["docker.io", "dkr.tempoxyz.org"]);
   assert.deepEqual(result.failed, []);
 
-  // Verify regctl configured chunk limits for dkr.tempoxyz.org
-  const setCall = calls.find((c) => c.args[0] === "registry" && c.args[1] === "set");
-  assert.ok(setCall);
-  assert.deepEqual(setCall.args, [
-    "registry",
-    "set",
-    "dkr.tempoxyz.org",
-    "--blob-chunk",
-    "52428800",
-    "--blob-max",
-    "52428800",
-    "--skip-check",
-  ]);
+  // Verify regctl configured concurrency for all targets and chunk limits for dkr.tempoxyz.org
+  const setCalls = calls.filter((c) => c.args[0] === "registry" && c.args[1] === "set");
+  assert.deepEqual(
+    setCalls.map((c) => c.args),
+    [
+      ["registry", "set", "docker.io", "--req-concurrent", "6", "--skip-check"],
+      [
+        "registry",
+        "set",
+        "dkr.tempoxyz.org",
+        "--blob-chunk",
+        "99614720",
+        "--blob-max",
+        "99614720",
+        "--req-concurrent",
+        "6",
+        "--skip-check",
+      ],
+    ],
+  );
 
   const copyDests = calls.filter((c) => c.args[0] === "image").map((c) => c.args[4]);
   assert.deepEqual(copyDests.sort(), [
@@ -216,6 +224,26 @@ test("pushAll stops waiting for a registry that hangs once another has the image
   );
   assert.deepEqual(result.succeeded, ["dkr.tempoxyz.org"]);
   assert.match(logs.at(-1), /^::warning .*docker\.io: not finished/);
+});
+
+test("pushAll rejects invalid req-concurrent values", async (t) => {
+  const { dir, output } = createLayout(t);
+  for (const bad of ["0", "-2", "abc"]) {
+    await assert.rejects(
+      pushAll(
+        {
+          IMAGE: "docker.io/tempoxyz/myapp",
+          INPUT_TAGS: "v1",
+          REQ_CONCURRENT: bad,
+          OCI_LAYOUT_DIR: dir,
+          GITHUB_OUTPUT: output,
+        },
+        async () => {},
+        () => {},
+      ),
+      /req-concurrent must be an integer >= 1/,
+    );
+  }
 });
 
 test("pushAll reports regctl's final error line", async (t) => {

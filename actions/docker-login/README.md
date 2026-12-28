@@ -12,8 +12,9 @@ Log in to GHCR, Docker Hub, and Tempo's Cloudflare fallback registry (`dkr.tempo
 | `cloudflare-registry` | Cloudflare fallback registry hostname | No | `dkr.tempoxyz.org` |
 | `cloudflare-username` | Username for Cloudflare registry login | No | `jwt` |
 | `cloudflare-token` | Short-lived JWT for Cloudflare registry | No | `""` |
-| `cloudflare-blob-chunk` | Chunk size in bytes for `regctl` uploads | No | `52428800` |
-| `cloudflare-blob-max` | Monolithic blob limit in bytes before chunking | No | `52428800` |
+| `cloudflare-blob-chunk` | Chunk size in bytes for `regctl` uploads | No | `99614720` |
+| `cloudflare-blob-max` | Monolithic blob limit in bytes before chunking | No | `99614720` |
+| `cloudflare-req-concurrent` | Maximum concurrent `regctl` requests for Cloudflare | No | `6` |
 
 ## Usage
 

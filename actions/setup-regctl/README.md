@@ -8,8 +8,9 @@ Install a checksum-verified [`regctl`](https://github.com/regclient/regclient) b
 |------|-------------|----------|---------|
 | `version` | Pinned `regclient` release tag | No | `v0.12.1` |
 | `registry` | Registry host to configure with chunk limits (empty skips) | No | `dkr.tempoxyz.org` |
-| `blob-chunk` | Chunk size in bytes for chunked blob uploads (minimum 5 MiB) | No | `52428800` |
-| `blob-max` | Monolithic blob size limit in bytes before chunking | No | `52428800` |
+| `blob-chunk` | Chunk size in bytes for chunked blob uploads (minimum 5 MiB) | No | `99614720` |
+| `blob-max` | Monolithic blob size limit in bytes before chunking | No | `99614720` |
+| `req-concurrent` | Maximum concurrent requests per registry | No | `6` |
 
 ## Usage
 

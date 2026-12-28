@@ -84,20 +84,17 @@ function readOciDigest(layoutDir) {
   return digest;
 }
 
-async function pushToRegistry({ registry, images, source, chunks, runner, signal }) {
-  const regctl = (args) => runner("regctl", args, { maxBuffer: 10 * 1024 * 1024, signal });
+async function configureRegistry({ registry, chunks, reqConcurrent, runner }) {
+  const args = ["registry", "set", registry];
   if (chunks) {
-    await regctl([
-      "registry",
-      "set",
-      registry,
-      "--blob-chunk",
-      String(chunks.size),
-      "--blob-max",
-      String(chunks.max),
-      "--skip-check",
-    ]);
+    args.push("--blob-chunk", String(chunks.size), "--blob-max", String(chunks.max));
   }
+  args.push("--req-concurrent", String(reqConcurrent), "--skip-check");
+  await runner("regctl", args, { maxBuffer: 10 * 1024 * 1024 });
+}
+
+async function pushToRegistry({ registry, images, source, runner, signal }) {
+  const regctl = (args) => runner("regctl", args, { maxBuffer: 10 * 1024 * 1024, signal });
   for (const image of images) {
     await regctl(["image", "copy", "--referrers", source, `${registry}/${image}`]);
   }
@@ -122,13 +119,17 @@ async function pushAll(
     ],
   });
 
-  const size = Number(env.CLOUDFLARE_BLOB_CHUNK || "52428800");
-  const max = Number(env.CLOUDFLARE_BLOB_MAX || "52428800");
+  const size = Number(env.CLOUDFLARE_BLOB_CHUNK || "99614720");
+  const max = Number(env.CLOUDFLARE_BLOB_MAX || "99614720");
+  const reqConcurrent = Number(env.REQ_CONCURRENT || "6");
   if (!Number.isInteger(size) || size < 5_242_880) {
     throw new Error("cloudflare-blob-chunk must be an integer >= 5242880 (5 MiB)");
   }
   if (!Number.isInteger(max) || max < -1) {
     throw new Error("cloudflare-blob-max must be -1 or a non-negative integer");
+  }
+  if (!Number.isInteger(reqConcurrent) || reqConcurrent < 1) {
+    throw new Error("req-concurrent must be an integer >= 1");
   }
 
   const layoutDir = env.OCI_LAYOUT_DIR;
@@ -136,6 +137,17 @@ async function pushAll(
   const digest = readOciDigest(layoutDir);
   // Buildx names no reference in the layout, so only the digest finds the image.
   const source = `ocidir://${layoutDir}@${digest}`;
+
+  // Configure registries sequentially before pushing in parallel so concurrent
+  // regctl processes do not race writing ~/.regctl/config.json.
+  for (const registry of targets.keys()) {
+    await configureRegistry({
+      registry,
+      chunks: registry === cloudflareRegistry ? { size, max } : undefined,
+      reqConcurrent,
+      runner,
+    });
+  }
 
   for (const [registry, images] of targets) log(`Pushing to ${registry}: ${images.join(", ")}`);
 
@@ -155,7 +167,6 @@ async function pushAll(
           registry,
           images,
           source,
-          chunks: registry === cloudflareRegistry ? { size, max } : undefined,
           runner,
           signal: deadline.signal,
         });

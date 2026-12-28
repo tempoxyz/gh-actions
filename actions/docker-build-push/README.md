@@ -21,8 +21,9 @@ Every tag goes to Docker Hub, `dkr.tempoxyz.org` and `additional-registries`. A 
 | `push-all-registries` | Push to all registries in parallel via `regctl` (`false` opts out) | No | `true` |
 | `dockerhub-registry` | Docker Hub host to include in parallel push (empty opts out) | No | `docker.io` |
 | `cloudflare-registry` | Cloudflare fallback registry host (empty opts out) | No | `dkr.tempoxyz.org` |
-| `cloudflare-blob-chunk` | Chunk size in bytes for Cloudflare uploads (≥ 5 MiB) | No | `52428800` |
-| `cloudflare-blob-max` | Monolithic blob limit in bytes before chunking | No | `52428800` |
+| `cloudflare-blob-chunk` | Chunk size in bytes for Cloudflare uploads (≥ 5 MiB) | No | `99614720` |
+| `cloudflare-blob-max` | Monolithic blob limit in bytes before chunking | No | `99614720` |
+| `req-concurrent` | Maximum concurrent `regctl` requests per registry | No | `6` |
 | `additional-registries` | Extra registry hosts (newline- or comma-separated) | No | `""` |
 | `build-args` | Build arguments (newline-separated `KEY=VALUE`) | No | `""` |
 | `target` | Docker build target | No | `""` |

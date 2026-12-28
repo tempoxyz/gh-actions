@@ -45,13 +45,17 @@ inputs:
     required: false
     default: "dkr.tempoxyz.org"
   cloudflare-blob-chunk:
-    description: "Chunk size in bytes for chunked blob uploads to the Cloudflare registry (default 50 MiB)"
+    description: "Chunk size in bytes for chunked blob uploads to the Cloudflare registry (default 95 MiB)"
     required: false
-    default: "52428800"
+    default: "99614720"
   cloudflare-blob-max:
-    description: "Monolithic blob size limit in bytes before chunking to the Cloudflare registry (default 50 MiB)"
+    description: "Monolithic blob size limit in bytes before chunking to the Cloudflare registry (default 95 MiB)"
     required: false
-    default: "52428800"
+    default: "99614720"
+  req-concurrent:
+    description: "Maximum concurrent regctl requests per registry (default 6)"
+    required: false
+    default: "6"
   additional-registries:
     description: "Optional newline- or comma-separated extra registry hosts to push to in parallel"
     required: false
@@ -182,6 +186,7 @@ runs:
         registry: ${{ inputs.cloudflare-registry }}
         blob-chunk: ${{ inputs.cloudflare-blob-chunk }}
         blob-max: ${{ inputs.cloudflare-blob-max }}
+        req-concurrent: ${{ inputs.req-concurrent }}
 
     - name: Push to registries in parallel
       id: push
@@ -196,6 +201,7 @@ runs:
         CLOUDFLARE_REGISTRY: ${{ inputs.cloudflare-registry }}
         CLOUDFLARE_BLOB_CHUNK: ${{ inputs.cloudflare-blob-chunk }}
         CLOUDFLARE_BLOB_MAX: ${{ inputs.cloudflare-blob-max }}
+        REQ_CONCURRENT: ${{ inputs.req-concurrent }}
         ADDITIONAL_REGISTRIES: ${{ inputs.additional-registries }}
         OCI_LAYOUT_DIR: ${{ steps.oci.outputs.dir }}/layout
       run: node "$GITHUB_ACTION_PATH/push.cjs"
