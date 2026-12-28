@@ -246,6 +246,38 @@ test("pushAll rejects invalid req-concurrent values", async (t) => {
   }
 });
 
+test("pushAll isolates registry set failures to the affected target", async (t) => {
+  const { dir, output } = createLayout(t);
+  const logs = [];
+  const copied = [];
+  const result = await pushAll(
+    {
+      IMAGE: "docker.io/tempoxyz/myapp",
+      INPUT_TAGS: "v1",
+      DOCKERHUB_REGISTRY: "docker.io",
+      CLOUDFLARE_REGISTRY: "dkr.tempoxyz.org",
+      OCI_LAYOUT_DIR: dir,
+      GITHUB_OUTPUT: output,
+    },
+    async (_bin, args) => {
+      if (args[0] === "registry" && args[2] === "dkr.tempoxyz.org") {
+        throw Object.assign(new Error("config error"), { stderr: "invalid host setting\n" });
+      }
+      if (args[0] === "image") copied.push(args[4]);
+      return { stdout: "", stderr: "" };
+    },
+    (msg) => logs.push(msg),
+  );
+
+  assert.deepEqual(result.succeeded, ["docker.io"]);
+  assert.deepEqual(result.failed, [{ registry: "dkr.tempoxyz.org", detail: "invalid host setting" }]);
+  assert.deepEqual(copied, ["docker.io/tempoxyz/myapp:v1"]);
+  assert.ok(logs.some((line) => line.startsWith("::warning title=Registry push degraded::")));
+  const outputText = readFileSync(output, "utf8");
+  assert.match(outputText, /pushed-registries=docker\.io/);
+  assert.match(outputText, /failed-registries=dkr\.tempoxyz\.org/);
+});
+
 test("pushAll reports regctl's final error line", async (t) => {
   const { dir, output } = createLayout(t);
   const logs = [];

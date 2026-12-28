@@ -138,18 +138,29 @@ async function pushAll(
   // Buildx names no reference in the layout, so only the digest finds the image.
   const source = `ocidir://${layoutDir}@${digest}`;
 
+  const succeeded = [];
+  const failed = [];
+  const readyTargets = [];
+
   // Configure registries sequentially before pushing in parallel so concurrent
-  // regctl processes do not race writing ~/.regctl/config.json.
-  for (const registry of targets.keys()) {
-    await configureRegistry({
-      registry,
-      chunks: registry === cloudflareRegistry ? { size, max } : undefined,
-      reqConcurrent,
-      runner,
-    });
+  // regctl processes do not race writing ~/.regctl/config.json. Isolate errors
+  // per registry so one failure does not abort pushes to healthy targets.
+  for (const [registry, images] of targets) {
+    try {
+      await configureRegistry({
+        registry,
+        chunks: registry === cloudflareRegistry ? { size, max } : undefined,
+        reqConcurrent,
+        runner,
+      });
+      readyTargets.push([registry, images]);
+    } catch (error) {
+      const detail = error.stderr?.trim().split("\n").at(-1) || error.message;
+      failed.push({ registry, detail });
+    }
   }
 
-  for (const [registry, images] of targets) log(`Pushing to ${registry}: ${images.join(", ")}`);
+  for (const [registry, images] of readyTargets) log(`Pushing to ${registry}: ${images.join(", ")}`);
 
   // A registry that hangs must not hold up a job whose image is already
   // published, so the first success starts a deadline for the others. regctl
@@ -158,10 +169,8 @@ async function pushAll(
   const startedAt = Date.now();
   let graceMs = gracePeriodMs;
   let timer;
-  const succeeded = [];
-  const failed = [];
   await Promise.all(
-    [...targets].map(async ([registry, images]) => {
+    readyTargets.map(async ([registry, images]) => {
       try {
         await pushToRegistry({
           registry,
