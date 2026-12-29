@@ -161,7 +161,7 @@ def run(args, *, cwd=None, env=None, timeout=120, check=True):
 def git(root, *args, env=None, check=True):
     # No hooks, global config, credential helpers, filters or user aliases.
     clean = {k: v for k, v in os.environ.items()
-             if not k.startswith("GIT_") and k not in ("GH_TOKEN", "GITHUB_TOKEN")}
+             if not k.startswith("GIT_") and k not in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN")}
     clean.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                  GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1")
     clean.update(env or {})
@@ -341,7 +341,7 @@ class Policy:
                 raise ValueError(f"new build scripts are not allowed: {path}")
             if path in current:
                 content = (root / path).read_bytes()
-                for key in ("CODEX_API_KEY", "OPENAI_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"):
+                for key in ("CODEX_API_KEY", "OPENAI_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"):
                     secret = os.environ.get(key, "")
                     if secret and secret.encode() in content:
                         raise ValueError("candidate contains a runner credential")

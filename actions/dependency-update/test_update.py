@@ -132,7 +132,9 @@ class PublicationTests(unittest.TestCase):
         self.policy = Policy(snapshot(baseline), ["Cargo.toml", "Cargo.lock", "src/**/*.rs"], {URL: SHA})
         self.policy.freeze(self.work)
         (self.work / "src/lib.rs").write_text("pub fn migrated() {}\n")
-        self.github = Mock(repository="example/service", base="main")
+        self.github = Mock(repository="example/service", base="main",
+                           server=update.GITHUB_SERVER, host="github.com", is_ghes=False,
+                           token_env="GH_TOKEN", publisher_email=update.PUBLISHER_EMAIL)
         self.github.api.return_value = {"object": {"sha": self.base}}
         self.config = {"sts-policy": "dep-update", "repair-budget-minutes": 10,
                        "local-checks": "cargo check", "required-workflows": ".github/workflows/ci.yml"}
@@ -455,6 +457,48 @@ class PlanTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 update.validate_plan(dict(schema_version=1, branch=branch, title="update", update_id=SHA,
                                           pins={URL: SHA}, closed_pr_policy="skip"))
+
+
+    def test_ghes_server_uses_enterprise_host_and_token(self):
+        github = update.GitHub("example/service", server="https://ghes.example")
+        self.assertTrue(github.is_ghes)
+        self.assertEqual(github.server, "https://ghes.example")
+        self.assertEqual(github.host, "ghes.example")
+        self.assertEqual(github.token_env, "GH_ENTERPRISE_TOKEN")
+        self.assertEqual(github.publisher_email, "tempo-github-sts[bot]@users.noreply.ghes.example")
+        with patch.dict(os.environ, {"GH_TOKEN": "cloud-token", "GH_ENTERPRISE_TOKEN": "read-token"}),              patch.object(update, "run") as mocked:
+            github.command("api", "repos/example/service", token="write-token")
+        env = mocked.call_args.kwargs["env"]
+        self.assertEqual(env["GH_HOST"], "ghes.example")
+        self.assertEqual(env["GH_ENTERPRISE_TOKEN"], "write-token")
+        self.assertNotIn("GH_TOKEN", env)
+
+    def test_ghes_askpass_answers_only_configured_host_prompts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            github = update.GitHub("example/service", server="https://ghes.example")
+            coordinator = update.Coordinator(root, root, {
+                "sts-policy": "update", "local-checks": "cargo check",
+                "required-workflows": ".github/workflows/ci.yml", "repair-budget-minutes": 30,
+            }, github)
+            env = coordinator.git_env(root, "dummy-token")
+            def ask(prompt):
+                return subprocess.run([env["GIT_ASKPASS"], prompt], env=dict(os.environ, **env),
+                                      capture_output=True, text=True)
+            self.assertEqual(ask("Username for 'https://ghes.example': ").stdout, "x-access-token\n")
+            self.assertEqual(ask("Password for 'https://x-access-token@ghes.example': ").stdout, "dummy-token\n")
+            for prompt in ("Username for 'https://github.com': ",
+                           "Password for 'https://x-access-token@github.com': ",
+                           "Password for 'http://x-access-token@ghes.example': "):
+                answer = ask(prompt)
+                self.assertNotEqual(answer.returncode, 0)
+                self.assertNotIn("dummy-token", answer.stdout)
+
+    def test_invalid_server_url_is_rejected(self):
+        for bad in ("http://ghes.example", "https://ghes.example:8443", "https://ghes.example/path",
+                    "https://user@ghes.example", "https://bad'host.example", "https://localhost"):
+            with self.assertRaisesRegex(ValueError, "invalid GitHub server URL"):
+                update.GitHub("example/service", server=bad)
 
 
 if __name__ == "__main__":

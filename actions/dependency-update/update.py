@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 import tomllib
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "codex-repair"))
 from repair import (Policy, SHA, Worker, export_tree, frozen_links, git, lines,
@@ -23,7 +23,10 @@ JOB_MINUTES = 180  # dependency-update.yml timeout-minutes
 BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,199}")
 PULL_REQUEST_EVENTS = ("pull_request", "pull_request_target")
 PASSING = ("success", "skipped", "neutral")  # Matches GitHub required-check semantics.
+GITHUB_SERVER = "https://github.com"
+HOSTNAME = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 PUBLISHER = "tempo-github-sts[bot]"  # GitHub App identity that STS publishing tokens act as.
+PUBLISHER_EMAIL = "312736176+tempo-github-sts[bot]@users.noreply.github.com"
 PUBLISHER_PUSHES = ("push", "force_push", "branch_creation")
 
 
@@ -32,16 +35,32 @@ def valid_branch(branch):
                 not any(part in ("", ".") or part.endswith(".lock") for part in branch.split("/")))
 
 
+def parse_server(value):
+    parsed = urlsplit(value or GITHUB_SERVER)
+    host = parsed.hostname or ""
+    if (parsed.scheme != "https" or parsed.netloc != host or parsed.path or parsed.query or parsed.fragment
+            or not HOSTNAME.fullmatch(host)):
+        raise ValueError("invalid GitHub server URL")
+    is_ghes = host != "github.com" and not host.endswith(".ghe.com")
+    return f"https://{host}", host, is_ghes
+
+
 class GitHub:
-    def __init__(self, repository, base="main"):
+    def __init__(self, repository, base="main", server=GITHUB_SERVER):
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository):
             raise ValueError("invalid caller repository")
         self.repository, self.base = repository, base
+        self.server, self.host, self.is_ghes = parse_server(server)
+        self.token_env = "GH_ENTERPRISE_TOKEN" if self.is_ghes else "GH_TOKEN"
+        self.publisher_email = f"{PUBLISHER}@users.noreply.{self.host}" if self.is_ghes else PUBLISHER_EMAIL
 
     def command(self, *args, token=None, check=True):
         env = dict(os.environ)
+        if self.is_ghes:
+            env["GH_HOST"] = self.host
+            env.pop("GH_TOKEN", None)
         if token:
-            env["GH_TOKEN"] = token
+            env[self.token_env] = token
         return run(["gh", *args], env=env, check=check)
 
     def api(self, path):
@@ -236,17 +255,19 @@ class Coordinator:
         args = ["python3", "-I", str(script), operation]
         if plan_file:
             args += ["--plan", str(plan_file)]
-        env = {key: os.environ[key] for key in ("PATH", "LANG", "GH_TOKEN", "GITHUB_REPOSITORY")
+        env = {key: os.environ[key]
+               for key in ("PATH", "LANG", "GH_TOKEN", "GH_HOST", "GH_ENTERPRISE_TOKEN",
+                           "GITHUB_REPOSITORY", "GITHUB_SERVER_URL")
                if key in os.environ}
         env["UPDATE_REQUESTED_REF"] = self.config.get("requested-ref", "")
         return run(args, cwd=cwd, env=env).stdout
 
     def git_env(self, directory, token):
         askpass = directory / "askpass"
-        # Answer only GitHub's own prompts, so no other host can request the token.
+        # Answer only this GitHub host's own prompts, so no other host can request the token.
         askpass.write_text('#!/bin/sh\ncase "$1" in\n'
-                           '"Username for \'https://github.com\': ") printf "%s\\n" x-access-token;;\n'
-                           '"Password for \'https://x-access-token@github.com\': ") '
+                           f'"Username for \'{self.github.server}\': ") printf "%s\\n" x-access-token;;\n'
+                           f'"Password for \'https://x-access-token@{self.github.host}\': ") '
                            'printf "%s\\n" "$DEPENDENCY_GIT_TOKEN";;\n'
                            '*) exit 1;;\nesac\n')
         askpass.chmod(0o700)
@@ -296,7 +317,7 @@ class Coordinator:
         git(repository, "add", "--all")
         if git(repository, "diff", "--cached", "--quiet", check=False).returncode:
             git(repository, "-c", "user.name=" + PUBLISHER, "-c",
-                "user.email=312736176+tempo-github-sts[bot]@users.noreply.github.com",
+                "user.email=" + self.github.publisher_email,
                 "commit", "-m", plan["title"])
         head = git(repository, "rev-parse", "HEAD").stdout.strip()
         with tempfile.TemporaryDirectory(prefix="dependency-candidate-") as candidate:
@@ -365,10 +386,10 @@ class Coordinator:
             plan_file.write_text(json.dumps(plan))
             repository = directory / "repository"
             git(directory, "clone", "--no-hardlinks", str(self.source), str(repository))
-            git(repository, "remote", "set-url", "origin", "https://github.com/" + self.github.repository + ".git")
+            git(repository, "remote", "set-url", "origin", f"{self.github.server}/{self.github.repository}.git")
             git(repository, "config", "user.name", PUBLISHER)
-            git(repository, "config", "user.email", "312736176+tempo-github-sts[bot]@users.noreply.github.com")
-            read_env = self.git_env(directory, os.environ["GH_TOKEN"])
+            git(repository, "config", "user.email", self.github.publisher_email)
+            read_env = self.git_env(directory, os.environ[self.github.token_env])
             git(repository, "fetch", "origin", self.base, env=read_env)
             base = git(repository, "rev-parse", "FETCH_HEAD").stdout.strip()
             if base != git(self.source, "rev-parse", "HEAD").stdout.strip():
@@ -474,7 +495,8 @@ def main():
     if not 1 <= config["repair-budget-minutes"] <= JOB_MINUTES - 30:
         raise ValueError(f"repair budget must be between 1 and {JOB_MINUTES - 30} minutes")
     coordinator = Coordinator(Path(args.source).resolve(), Path(args.shared).resolve(), config,
-                              GitHub(os.environ["GITHUB_REPOSITORY"], base))
+                              GitHub(os.environ["GITHUB_REPOSITORY"], base,
+                                     os.environ.get("GITHUB_SERVER_URL") or GITHUB_SERVER))
     try:
         coordinator.execute()
     except BaseException:

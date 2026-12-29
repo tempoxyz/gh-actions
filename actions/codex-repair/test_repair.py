@@ -577,5 +577,28 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(worker.execute.call_count, 5)
 
 
+    def test_enterprise_token_is_stripped_from_git_and_rejected_in_candidate(self):
+        secret = "ghs_enterprise_runner_secret_value"
+        with patch.dict(os.environ, {"GH_ENTERPRISE_TOKEN": secret}):
+            with patch.object(repair, "run") as mocked:
+                repair.git(self.root, "status")
+            self.assertNotIn("GH_ENTERPRISE_TOKEN", mocked.call_args.kwargs["env"])
+            baseline = self.root / "cred-baseline"
+            baseline.mkdir()
+            (baseline / "src").mkdir()
+            (baseline / "src/lib.rs").write_text("pub fn check() {}\n")
+            (baseline / "Cargo.toml").write_text(manifest("2" * 40))
+            (baseline / "Cargo.lock").write_text(lockfile("2" * 40))
+            work = self.root / "cred-work"
+            shutil.copytree(baseline, work)
+            (work / "Cargo.toml").write_text(manifest())
+            (work / "Cargo.lock").write_text(lockfile())
+            policy = repair.Policy(repair.snapshot(baseline), ["Cargo.toml", "Cargo.lock", "src/**/*.rs"], {URL: SHA})
+            policy.freeze(work)
+            (work / "src/lib.rs").write_text(f'pub const TOKEN: &str = "{secret}";\n')
+            with self.assertRaisesRegex(ValueError, "runner credential"):
+                policy.validate(work)
+
+
 if __name__ == "__main__":
     unittest.main()
