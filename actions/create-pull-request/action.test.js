@@ -132,7 +132,7 @@ test("create-pull-request scenarios", { skip: !bashSupportsMapfile && "needs bas
   for (const [name, serverUrl, auth] of [
     ["github.com", "https://github.com", "github.com token unset"],
     ["ghe.com", "https://company.ghe.com", "company.ghe.com token unset"],
-    ["GitHub Enterprise Server", "https://github.example.com", "github.example.com unset token"],
+    ["another host", "https://github.example.com", "github.example.com unset token"],
   ]) {
     await t.test(`sends every call and the token to the workflow's server on ${name}`, (t) => {
       const result = run(t, { serverUrl });

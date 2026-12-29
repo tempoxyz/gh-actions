@@ -28,7 +28,7 @@ action then:
    `auto-merge` is set.
 
 All calls go to the server the workflow runs on (`GITHUB_SERVER_URL`), so the
-action also works on GitHub Enterprise Server with a token from that server.
+token must come from that server.
 
 ## Limitations (by design)
 
