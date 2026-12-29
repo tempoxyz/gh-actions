@@ -21,6 +21,7 @@ const bashSupportsMapfile = spawnSync("bash", ["-c", "mapfile -t x < /dev/null"]
 // from the scenario's environment.
 const GH_STUB = `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$GH_LOG"
+printf '%s\\n' "\${GH_HOST-unset} \${GH_TOKEN-unset} \${GH_ENTERPRISE_TOKEN-unset}" >> "$GH_LOG.auth"
 case "$*" in
   "api repos/o/r/git/ref/heads/bot/sync --jq .object.sha") [[ -n "$STUB_BRANCH_SHA" ]] && echo "$STUB_BRANCH_SHA" || exit 1 ;;
   "api repos/o/r/git/ref/heads/"*) exit 1 ;;
@@ -31,7 +32,7 @@ case "$*" in
 esac
 `;
 
-function run(t, { branchSha = "", pr = "", sameTree = false, autoMerge = "", setup = () => {} } = {}) {
+function run(t, { branchSha = "", pr = "", sameTree = false, autoMerge = "", serverUrl = "https://github.com", setup = () => {} } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "create-pr-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const repo = path.join(directory, "repo");
@@ -55,7 +56,11 @@ function run(t, { branchSha = "", pr = "", sameTree = false, autoMerge = "", set
       ...process.env,
       PATH: `${bin}:${process.env.PATH}`,
       GH_LOG: log,
+      GH_HOST: "",
+      GH_TOKEN: "token",
+      GH_ENTERPRISE_TOKEN: undefined,
       GH_REPO: "o/r",
+      GITHUB_SERVER_URL: serverUrl,
       BRANCH: "bot/sync",
       BASE: "main",
       COMMIT_MESSAGE: "chore: sync",
@@ -76,7 +81,8 @@ function run(t, { branchSha = "", pr = "", sameTree = false, autoMerge = "", set
   const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n") : [];
   const graphql = fs.existsSync(`${log}.graphql`) ? JSON.parse(fs.readFileSync(`${log}.graphql`, "utf8")) : null;
   const output = fs.existsSync(path.join(directory, "output")) ? fs.readFileSync(path.join(directory, "output"), "utf8") : "";
-  return { ...result, calls, graphql, output };
+  const auth = fs.existsSync(`${log}.auth`) ? [...new Set(fs.readFileSync(`${log}.auth`, "utf8").trim().split("\n"))] : [];
+  return { ...result, calls, auth, graphql, output };
 }
 
 test("create-pull-request scenarios", { skip: !bashSupportsMapfile && "needs bash 4+" }, async (t) => {
@@ -122,6 +128,19 @@ test("create-pull-request scenarios", { skip: !bashSupportsMapfile && "needs bas
     assert.equal(additions.leak, "/etc/hostname");
     assert.equal(additions["skill.md"], "new\n");
   });
+
+  for (const [name, serverUrl, auth] of [
+    ["github.com", "https://github.com", "github.com token unset"],
+    ["ghe.com", "https://company.ghe.com", "company.ghe.com token unset"],
+    ["GitHub Enterprise Server", "https://github.example.com", "github.example.com unset token"],
+  ]) {
+    await t.test(`sends every call and the token to the workflow's server on ${name}`, (t) => {
+      const result = run(t, { serverUrl });
+      assert.equal(result.status, 0, result.stderr);
+      assert.ok(result.calls.some((call) => call.startsWith("pr create")));
+      assert.deepEqual(result.auth, [auth]);
+    });
+  }
 
   await t.test("enables auto-merge", (t) => {
     const result = run(t, { autoMerge: "squash" });

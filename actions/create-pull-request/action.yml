@@ -109,6 +109,15 @@ runs:
       run: |
         set -euo pipefail
 
+        # gh defaults to github.com and reads GH_TOKEN only for github.com and
+        # *.ghe.com. Call the server this workflow runs on, and on GitHub
+        # Enterprise Server pass the token in the variable gh reads there.
+        export GH_HOST="${GITHUB_SERVER_URL#https://}"
+        if [[ "$GH_HOST" != "github.com" && "$GH_HOST" != *.ghe.com ]]; then
+          export GH_ENTERPRISE_TOKEN="$GH_TOKEN"
+          unset GH_TOKEN
+        fi
+
         case "$AUTO_MERGE" in
           ""|merge|squash|rebase) ;;
           *)

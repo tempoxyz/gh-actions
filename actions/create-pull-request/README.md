@@ -27,6 +27,9 @@ action then:
    PR, refreshing its title and body — and enables auto-merge when
    `auto-merge` is set.
 
+All calls go to the server the workflow runs on (`GITHUB_SERVER_URL`), so the
+action also works on GitHub Enterprise Server with a token from that server.
+
 ## Limitations (by design)
 
 - Additions, modifications, and deletions are supported; renames become
